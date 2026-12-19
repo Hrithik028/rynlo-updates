@@ -612,7 +612,10 @@
       pairTimerHandle = setInterval(updateTimer, 1000);
 
       const isLocalOrigin = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(window.location.hostname);
-      const isLocalBind = data.bind_host === "127.0.0.1" || data.bind_host === "::1";
+      const isTailscaleBind = Boolean(
+        data.bind_host && (data.bind_host.startsWith("100.") || data.bind_host.toLowerCase().startsWith("fd7a:"))
+      );
+      const isLocalBind = !isTailscaleBind;
       els.pairCopyLinkBtn.classList.toggle("hidden", isLocalOrigin && isLocalBind);
       els.pairConnectionInfo.classList.remove("hidden");
       if (isLocalBind) {
@@ -666,8 +669,13 @@
   els.pairCopyLinkBtn.addEventListener("click", async () => {
     if (!currentPairData) return;
     const isLocalOrigin = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(window.location.hostname);
+    const isTailscaleBind = Boolean(
+      currentPairData.bind_host &&
+        (currentPairData.bind_host.startsWith("100.") ||
+          currentPairData.bind_host.toLowerCase().startsWith("fd7a:"))
+    );
     let base = window.location.origin;
-    if (isLocalOrigin && currentPairData.bind_host && !["127.0.0.1", "::1"].includes(currentPairData.bind_host)) {
+    if (isLocalOrigin && isTailscaleBind) {
       const urlHost = currentPairData.bind_host.includes(":")
         ? `[${currentPairData.bind_host}]`
         : currentPairData.bind_host;
