@@ -4,12 +4,36 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import time
 from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request, Response, WebSocket, status
 
 SESSION_COOKIE_NAME = "rynlo_remote_session"
+
+_TRUSTED_TUNNEL_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+
+
+def get_client_ip(conn: Request | WebSocket) -> str:
+    """Resolve the client IP, honoring CF-Connecting-IP only behind a local/Docker tunnel proxy."""
+    peer = conn.client.host if conn.client else "unknown"
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+
+    if any(peer_ip in net for net in _TRUSTED_TUNNEL_PROXY_NETS):
+        cf_ip = conn.headers.get("cf-connecting-ip", "").strip()
+        if cf_ip:
+            return cf_ip
+    return peer
 
 
 class AuthRateLimiter:
@@ -72,21 +96,27 @@ class TokenAuthenticator:
         sig = self._sign(payload)
         return f"{payload}.{sig}"
 
-    def verify_session_cookie(self, cookie_value: str | None) -> bool:
+    def get_session_expiry(self, cookie_value: str | None) -> int | None:
+        """Verify session cookie signature and expiry; return expiry timestamp or None."""
         if not cookie_value:
-            return False
+            return None
         parts = cookie_value.split(".")
         if len(parts) != 3 or parts[0] != "v1":
-            return False
+            return None
         try:
             expires_at = int(parts[1])
         except ValueError:
-            return False
-        if expires_at < int(time.time()):
-            return False
+            return None
+        if expires_at <= int(time.time()):
+            return None
         payload = f"{parts[0]}.{parts[1]}"
         expected_sig = self._sign(payload)
-        return hmac.compare_digest(parts[2], expected_sig)
+        if not hmac.compare_digest(parts[2], expected_sig):
+            return None
+        return expires_at
+
+    def verify_session_cookie(self, cookie_value: str | None) -> bool:
+        return self.get_session_expiry(cookie_value) is not None
 
     def set_session_cookie(self, response: Response) -> None:
         response.set_cookie(
@@ -112,15 +142,28 @@ class TokenAuthenticator:
         return token.strip()
 
     def is_request_authenticated(self, request: Request) -> bool:
+        client_ip = get_client_ip(request)
+        if self.rate_limiter.is_blocked(client_ip):
+            return False
         bearer = self._extract_bearer(request.headers.get("authorization"))
-        if bearer and self.verify_token(bearer):
-            return True
+        if bearer is not None:
+            if self.verify_token(bearer):
+                self.rate_limiter.reset(client_ip)
+                return True
+            self.rate_limiter.record_failure(client_ip)
+            return False
         cookie = request.cookies.get(SESSION_COOKIE_NAME)
         if cookie and self.verify_session_cookie(cookie):
             return True
         return False
 
     def require_request_auth(self, request: Request) -> None:
+        client_ip = get_client_ip(request)
+        if self.rate_limiter.is_blocked(client_ip):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed authentication attempts. Try again in a few minutes.",
+            )
         if not self.is_request_authenticated(request):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -128,14 +171,24 @@ class TokenAuthenticator:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-    def is_websocket_authenticated(self, websocket: WebSocket) -> bool:
+    def authenticate_websocket(self, websocket: WebSocket) -> tuple[bool, int | None]:
+        """Authenticate a WebSocket via Bearer header or HttpOnly session cookie (never URL query)."""
+        client_ip = get_client_ip(websocket)
+        if self.rate_limiter.is_blocked(client_ip):
+            return False, None
         bearer = self._extract_bearer(websocket.headers.get("authorization"))
-        if bearer and self.verify_token(bearer):
-            return True
+        if bearer is not None:
+            if self.verify_token(bearer):
+                self.rate_limiter.reset(client_ip)
+                return True, None
+            self.rate_limiter.record_failure(client_ip)
+            return False, None
         cookie = websocket.cookies.get(SESSION_COOKIE_NAME)
-        if cookie and self.verify_session_cookie(cookie):
-            return True
-        query_token = websocket.query_params.get("token")
-        if query_token and self.verify_token(query_token):
-            return True
-        return False
+        expires_at = self.get_session_expiry(cookie)
+        if expires_at is not None:
+            return True, expires_at
+        return False, None
+
+    def is_websocket_authenticated(self, websocket: WebSocket) -> bool:
+        ok, _ = self.authenticate_websocket(websocket)
+        return ok

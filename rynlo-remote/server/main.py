@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,7 @@ from .adapters import (
     BaseRynloAdapter,
     create_adapter,
 )
-from .auth import TokenAuthenticator
+from .auth import TokenAuthenticator, get_client_ip
 from .config import Settings, load_settings, resolve_bind_host
 from .hub import EventHub
 from .models import IngestEventRequest, LLMEvent, LoginRequest, RunStatus, StartRunRequest
@@ -82,7 +84,7 @@ def create_app(
 
     @app.post("/api/auth/login")
     async def login(payload: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = get_client_ip(request)
         if auth.rate_limiter.is_blocked(client_ip):
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -198,11 +200,12 @@ def create_app(
 
     @app.websocket("/ws/events")
     async def ws_events(websocket: WebSocket) -> None:
-        if not auth.is_websocket_authenticated(websocket):
+        ok, expires_at = auth.authenticate_websocket(websocket)
+        if not ok:
             await websocket.close(code=4401, reason="Unauthorized")
             return
 
-        await hub.connect(websocket)
+        await hub.connect(websocket, expires_at=expires_at)
         try:
             await websocket.send_json(
                 {
@@ -213,7 +216,19 @@ def create_app(
                 }
             )
             while True:
-                msg = await websocket.receive_text()
+                if expires_at is not None:
+                    remaining = expires_at - time.time()
+                    if remaining <= 0:
+                        await websocket.close(code=4401, reason="Session expired")
+                        break
+                    try:
+                        msg = await asyncio.wait_for(websocket.receive_text(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        await websocket.close(code=4401, reason="Session expired")
+                        break
+                else:
+                    msg = await websocket.receive_text()
+
                 if msg.strip().lower() == "ping":
                     await websocket.send_json({"type": "pong"})
         except WebSocketDisconnect:

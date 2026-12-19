@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from fastapi import WebSocket
@@ -19,21 +20,21 @@ class EventHub:
 
     def __init__(self, store: RunStore) -> None:
         self._store = store
-        self._clients: set[WebSocket] = set()
+        self._clients: dict[WebSocket, int | None] = {}
         self._lock = asyncio.Lock()
 
     @property
     def client_count(self) -> int:
         return len(self._clients)
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket, expires_at: int | None = None) -> None:
         await websocket.accept()
         async with self._lock:
-            self._clients.add(websocket)
+            self._clients[websocket] = expires_at
 
     async def disconnect(self, websocket: WebSocket) -> None:
         async with self._lock:
-            self._clients.discard(websocket)
+            self._clients.pop(websocket, None)
 
     async def publish(self, event: LLMEvent) -> RunRecord:
         run = self._store.record_event(event)
@@ -47,22 +48,32 @@ class EventHub:
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         async with self._lock:
-            targets = list(self._clients)
+            targets = list(self._clients.items())
 
         if not targets:
             return
 
-        async def _send(ws: WebSocket) -> WebSocket | None:
+        now = time.time()
+
+        async def _send(ws: WebSocket, expires_at: int | None) -> WebSocket | None:
+            if expires_at is not None and now >= expires_at:
+                try:
+                    await ws.close(code=4401, reason="Session expired")
+                except Exception:
+                    pass
+                return ws
             try:
                 await ws.send_json(message)
                 return None
             except Exception:
                 return ws
 
-        results = await asyncio.gather(*(_send(ws) for ws in targets), return_exceptions=False)
+        results = await asyncio.gather(
+            *(_send(ws, exp) for ws, exp in targets), return_exceptions=False
+        )
         stale = [ws for ws in results if ws is not None]
         if stale:
             async with self._lock:
                 for ws in stale:
-                    self._clients.discard(ws)
-            logger.debug("Pruned %d disconnected WebSocket client(s)", len(stale))
+                    self._clients.pop(ws, None)
+            logger.debug("Pruned %d disconnected or expired WebSocket client(s)", len(stale))

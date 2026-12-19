@@ -44,6 +44,63 @@ def test_auth_required_on_protected_endpoints(client: TestClient):
             pass
     assert exc_info.value.code == 4401
 
+    # Query-string token must not be accepted (prevents token leakage in server logs)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect(f"/ws/events?token={TEST_TOKEN}"):
+            pass
+    assert exc_info.value.code == 4401
+
+
+def test_bearer_guessing_is_rate_limited_and_cf_ip_isolated(client: TestClient):
+    # TestClient peer is "testclient" (non-IP); verify Bearer failures trigger 429
+    for _ in range(10):
+        resp = client.get("/api/runs", headers={"Authorization": "Bearer wrong-guess"})
+        assert resp.status_code == 401
+
+    blocked = client.get("/api/runs", headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+    assert blocked.status_code == 429
+
+
+def test_cf_connecting_ip_isolates_tunnel_clients():
+    from types import SimpleNamespace
+    from server.auth import get_client_ip
+
+    req_a = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.2"),
+        headers={"cf-connecting-ip": "203.0.113.10"},
+    )
+    req_b = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.2"),
+        headers={"cf-connecting-ip": "203.0.113.20"},
+    )
+    req_ts = SimpleNamespace(
+        client=SimpleNamespace(host="100.64.1.5"),
+        headers={"cf-connecting-ip": "203.0.113.99"},
+    )
+    assert get_client_ip(req_a) == "203.0.113.10"
+    assert get_client_ip(req_b) == "203.0.113.20"
+    # Direct Tailscale peers must NOT be allowed to spoof CF-Connecting-IP
+    assert get_client_ip(req_ts) == "100.64.1.5"
+
+
+def test_websocket_closes_when_session_expires():
+    settings = Settings(
+        access_token=TEST_TOKEN,
+        bind_host="127.0.0.1",
+        adapter_mode="mock",
+        db_path=":memory:",
+        session_ttl_seconds=1,
+    )
+    app = create_app(settings=settings)
+    with TestClient(app) as tc:
+        assert tc.post("/api/auth/login", json={"token": TEST_TOKEN}).status_code == 200
+        with tc.websocket_connect("/ws/events") as ws:
+            snap = ws.receive_json()
+            assert snap["type"] == "snapshot"
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws.receive_text()
+            assert exc_info.value.code == 4401
+
 
 def test_login_cookie_and_websocket_stream(client: TestClient):
     bad = client.post("/api/auth/login", json={"token": "wrong-token"})
