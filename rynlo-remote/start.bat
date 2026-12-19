@@ -32,20 +32,19 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist ".env" (
-    echo [3/3] Creating .env with a generated access token...
-    copy /y ".env.example" ".env" >nul
-    for /f "delims=" %%T in ('".venv\Scripts\python.exe" -c "import secrets; print(secrets.token_urlsafe(32))"') do set "GEN_TOKEN=%%T"
-    ".venv\Scripts\python.exe" -c "from pathlib import Path; p=Path('.env'); p.write_text(p.read_text(encoding='utf-8').replace('RYNLO_REMOTE_TOKEN=CHANGE_ME', 'RYNLO_REMOTE_TOKEN=!GEN_TOKEN!'), encoding='utf-8')"
-    echo.
-    echo ------------------------------------------------------------
-    echo  YOUR NEW RYNLO REMOTE ACCESS TOKEN:
-    echo  !GEN_TOKEN!
-    echo  Enter this token on your phone when opening the dashboard.
-    echo  (Saved in rynlo-remote\.env — keep it private.)
-    echo ------------------------------------------------------------
-    echo.
+if exist ".env" goto :run_server
+
+echo [3/3] Creating .env with a generated access token...
+copy /y ".env.example" ".env" >nul
+".venv\Scripts\python.exe" -c "import secrets; from pathlib import Path; tok = secrets.token_urlsafe(32); p = Path('.env'); p.write_text(p.read_text(encoding='utf-8').replace('RYNLO_REMOTE_TOKEN=CHANGE_ME', f'RYNLO_REMOTE_TOKEN={tok}'), encoding='utf-8'); print('\n------------------------------------------------------------\n  YOUR NEW RYNLO REMOTE ACCESS TOKEN:\n  ' + tok + '\n  Enter this token on your phone when opening the dashboard.\n  Saved in rynlo-remote\\.env - keep it private.\n------------------------------------------------------------\n')"
+if errorlevel 1 (
+    echo [ERROR] Failed to generate access token in .env.
+    del /f /q ".env" >nul 2>nul
+    pause
+    exit /b 1
 )
+
+:run_server
 
 echo Starting Rynlo Remote sidecar server...
 ".venv\Scripts\python.exe" -m server.main
