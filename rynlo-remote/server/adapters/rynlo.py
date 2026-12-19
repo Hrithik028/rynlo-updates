@@ -247,6 +247,7 @@ class LogTailAdapter(BaseRynloAdapter):
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._current_file: Path | None = None
+        self._current_file_id: tuple[int, int] | None = None
         self._initialized: bool = False
         self._offset: int = 0
         self._partial_bytes: bytes = b""
@@ -285,9 +286,10 @@ class LogTailAdapter(BaseRynloAdapter):
             except asyncio.CancelledError:
                 pass
             self._task = None
-        for proc in list(self._processes.values()):
+        for run_id, proc in list(self._processes.items()):
             if proc.returncode is None:
                 proc.terminate()
+            await self.emit(LLMEvent(run_id=run_id, event_type=EventType.STOPPED, source=self.name))
         self._processes.clear()
 
     async def _tail_loop(self) -> None:
@@ -296,23 +298,29 @@ class LogTailAdapter(BaseRynloAdapter):
                 log_file = self._resolve_log_file()
                 if log_file is None or not log_file.exists():
                     self._current_file = None
+                    self._current_file_id = None
                     self._initialized = True
                     self._partial_bytes = b""
                     await asyncio.sleep(self.settings.poll_interval_seconds)
                     continue
 
+                st = log_file.stat()
+                file_id = (st.st_dev, st.st_ino)
                 if self._current_file != log_file:
+                    same_inode = self._current_file_id is not None and file_id == self._current_file_id
                     self._current_file = log_file
-                    self._partial_bytes = b""
-                    if not self._initialized:
-                        # Start at EOF for pre-existing logs on initial boot
-                        self._offset = log_file.stat().st_size
-                        self._initialized = True
-                    else:
-                        # Read newly created or rotated log files from byte 0
-                        self._offset = 0
+                    self._current_file_id = file_id
+                    if not same_inode:
+                        self._partial_bytes = b""
+                        if not self._initialized:
+                            # Start at EOF for pre-existing logs on initial boot
+                            self._offset = st.st_size
+                            self._initialized = True
+                        else:
+                            # Read newly created or rotated log files from byte 0
+                            self._offset = 0
 
-                size = log_file.stat().st_size
+                size = st.st_size
                 if size < self._offset:
                     # Log was truncated in place
                     self._offset = 0
@@ -371,14 +379,19 @@ class LogTailAdapter(BaseRynloAdapter):
         env["RYNLO_PROMPT"] = prompt
         if model:
             env["RYNLO_MODEL"] = model
-        proc = await asyncio.create_subprocess_shell(
-            self.settings.rynlo_control_start_cmd,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        self._processes[run_id] = proc
+        prev_run_id = self._active_run_id
         self._active_run_id = run_id
+        try:
+            proc = await asyncio.create_subprocess_shell(
+                self.settings.rynlo_control_start_cmd,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            self._active_run_id = prev_run_id
+            raise
+        self._processes[run_id] = proc
         await self.emit(
             LLMEvent(
                 run_id=run_id,
@@ -426,9 +439,16 @@ class LogTailAdapter(BaseRynloAdapter):
             )
             rc = await stop_proc.wait()
             if rc != 0:
-                raise AdapterControlError(
-                    f"RYNLO_CONTROL_STOP_CMD exited with code {rc} for run {run_id}."
-                )
+                if has_live_proc:
+                    logger.warning(
+                        "RYNLO_CONTROL_STOP_CMD exited with code %d after terminating managed run %s",
+                        rc,
+                        run_id,
+                    )
+                else:
+                    raise AdapterControlError(
+                        f"RYNLO_CONTROL_STOP_CMD exited with code {rc} for run {run_id}."
+                    )
 
         if self._active_run_id == run_id:
             self._active_run_id = None
