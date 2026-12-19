@@ -874,3 +874,74 @@ input:focus, textarea:focus {
   text-align: center;
   border-style: dashed;
 }
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Pair Phone Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(5, 8, 15, 0.76);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 440px;
+  background: #0e1420;
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+
+.pair-code-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  text-align: center;
+}
+
+.pair-code-digits {
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #f8fafc;
+}
+
+.cmd-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 12px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cmd-box code {
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.8);
+  padding: 6px 8px;
+  border-radius: 8px;
+  word-break: break-all;
+}

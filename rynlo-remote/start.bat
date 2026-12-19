@@ -47,7 +47,8 @@ if errorlevel 1 (
 :run_server
 
 echo Starting Rynlo Remote sidecar server...
-".venv\Scripts\python.exe" -m server.main
+echo Tip: run "start.bat --demo" to test live streaming immediately without Rynlo or Tailscale.
+".venv\Scripts\python.exe" -m server.main %*
 if errorlevel 1 (
     echo.
     echo [ERROR] Server exited with an error. Check your .env settings or Tailscale status.

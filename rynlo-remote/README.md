@@ -15,13 +15,48 @@ Standalone sidecar service and mobile-first dashboard for observing and controll
 
 ---
 
-## Step-by-Step Setup
+## 30-Second Quick Test (No Tailscale or Rynlo Needed)
 
-### 1. Install on your Windows laptop
+Want to try the dashboard and live streaming immediately on your laptop (or phone)?
 
-Prerequisites: **Python 3.10+** (checked with `python --version`) and Rynlo installed on the laptop.
+**Windows:**
+```bat
+cd rynlo-remote
+start.bat --demo
+```
 
-Clone or download this folder (`rynlo-remote/`), then run the default **Tailscale** setup script in PowerShell:
+**macOS / Linux:**
+```bash
+cd rynlo-remote
+python3 -m venv .venv && .venv/bin/pip install -r server/requirements.txt
+.venv/bin/python -m server.main --demo
+```
+
+The terminal prints a **1-Click Login URL** (`http://127.0.0.1:8787/#pair=482917`) and a **6-digit Pairing Code** (`482-917`). Click the link or enter the 6-digit code — no `.env` editing, no copying 40-character tokens, and no Tailscale required to test.
+
+To test from your **phone** right away without creating any account or installing a phone app, run Cloudflare's free Quick Tunnel in a second terminal:
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:8787
+```
+
+Open the printed `https://*.trycloudflare.com` link on your phone and enter the 6-digit pairing code (or click **Pair Phone** in your laptop dashboard to copy a 1-tap login link).
+
+---
+
+## Step-by-Step Production Setup
+
+### 1. Choose how your phone connects
+
+By default, `BIND_HOST=auto` binds to your **Tailscale IP** when Tailscale is running and safely falls back to **`127.0.0.1`** otherwise (never `0.0.0.0` or public LAN).
+
+| Option | Best for | Setup |
+| --- | --- | --- |
+| **Tailscale** *(recommended default)* | Permanent, private, zero-config encrypted access | Run `.\scripts\setup-tailscale.ps1` + install Tailscale app on phone |
+| **Cloudflare Quick Tunnel** | Instant phone testing (no account, no phone app) | `cloudflared tunnel --url http://127.0.0.1:8787` |
+| **Cloudflare Named Tunnel** | Permanent URL without any phone app | See [docs/connectivity.md](docs/connectivity.md) |
+
+To set up **Tailscale** on Windows:
 
 ```powershell
 cd rynlo-remote
@@ -30,19 +65,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-tailscale.ps1
 
 This installs Tailscale (if needed), signs you in, writes `BIND_HOST=tailscale` and a strong `RYNLO_REMOTE_TOKEN` to `.env`, and prints your private dashboard URL (e.g. `http://100.64.12.34:8787`).
 
-*(Prefer not to install an app on your phone? See [docs/connectivity.md](docs/connectivity.md) for **Option B: Cloudflare Tunnel**.)*
-
 ### 2. Launch the sidecar
 
 **Option 1 — One-command Windows launch (recommended):**
 
-Double-click `start.bat` or run in Command Prompt / PowerShell:
+Double-click `start.bat` or run:
 
 ```bat
 start.bat
 ```
 
-On first run, `start.bat` creates `.venv`, installs dependencies, generates `.env` with a secure token (if missing), and binds the server strictly to your Tailscale interface.
+On first run, `start.bat` creates `.venv`, installs dependencies, generates `.env` with a secure token (if missing), prints a **6-digit pairing code** and **1-Click Login link**, and binds only to Tailscale or `127.0.0.1`.
 
 **Option 2 — Docker Compose:**
 
@@ -58,17 +91,13 @@ For Cloudflare Tunnel via Docker:
 docker compose --profile cloudflare up -d --build
 ```
 
-### 3. Pair your phone
+### 3. Pair your phone (Easy Login)
 
-1. Install **Tailscale** on your phone (iOS App Store / Android Play Store) and sign in with the **same account** as your laptop.
-2. Turn Tailscale **On** (works over 5G / LTE / any remote Wi-Fi).
-3. Copy your `RYNLO_REMOTE_TOKEN` from `rynlo-remote\.env`.
+1. Open the dashboard URL on your phone (`http://<laptop-tailscale-ip>:8787` with Tailscale on, or your Cloudflare Tunnel `https://...` URL).
+2. Enter the **6-digit pairing code** printed on your laptop — or click **Pair Phone** inside your laptop's dashboard to generate a fresh single-use 6-digit code / **1-Tap Login Link** (no need to type the long `RYNLO_REMOTE_TOKEN`, though it still works too).
+3. Your browser receives an `HttpOnly` session cookie (valid 7 days) and connects to `/ws/events`.
 
-### 4. Open the dashboard URL
-
-Open `http://<laptop-tailscale-ip>:8787` in your phone's browser, paste your `RYNLO_REMOTE_TOKEN`, and tap **Connect**. Your browser receives an `HttpOnly` session cookie and connects to the live WebSocket stream (`/ws/events`).
-
-### 5. Verify the live LLM stream
+### 4. Verify the live LLM stream
 
 You can verify end-to-end streaming in either of two ways:
 

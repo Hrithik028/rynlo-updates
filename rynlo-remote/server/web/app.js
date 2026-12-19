@@ -22,6 +22,15 @@
     loginSubmitBtn: document.getElementById("login-submit-btn"),
     loginError: document.getElementById("login-error"),
     logoutBtn: document.getElementById("logout-btn"),
+    pairPhoneBtn: document.getElementById("pair-phone-btn"),
+    pairModal: document.getElementById("pair-modal"),
+    pairModalClose: document.getElementById("pair-modal-close"),
+    pairCodeValue: document.getElementById("pair-code-value"),
+    pairCodeTimer: document.getElementById("pair-code-timer"),
+    pairCopyCodeBtn: document.getElementById("pair-copy-code-btn"),
+    pairCopyLinkBtn: document.getElementById("pair-copy-link-btn"),
+    pairRefreshBtn: document.getElementById("pair-refresh-btn"),
+    pairConnectionInfo: document.getElementById("pair-connection-info"),
     wsPill: document.getElementById("ws-pill"),
     wsPillText: document.getElementById("ws-pill-text"),
     adapterPill: document.getElementById("adapter-pill"),
@@ -567,7 +576,130 @@
     });
   });
 
+  let pairTimerHandle = null;
+  let currentPairData = null;
+
+  function closePairModal() {
+    els.pairModal.classList.add("hidden");
+    if (pairTimerHandle) {
+      clearInterval(pairTimerHandle);
+      pairTimerHandle = null;
+    }
+  }
+
+  async function refreshPairCode() {
+    els.pairCodeValue.textContent = "...";
+    els.pairCodeTimer.textContent = "Generating code...";
+    try {
+      const data = await apiFetch("/api/auth/pair-code", { method: "POST" });
+      currentPairData = data;
+      els.pairCodeValue.textContent = data.formatted_code;
+
+      let remaining = data.expires_in || 300;
+      const updateTimer = () => {
+        if (remaining <= 0) {
+          els.pairCodeTimer.textContent = "Expired — click New Code";
+          if (pairTimerHandle) clearInterval(pairTimerHandle);
+          return;
+        }
+        const m = Math.floor(remaining / 60);
+        const s = String(remaining % 60).padStart(2, "0");
+        els.pairCodeTimer.textContent = `Single-use · expires in ${m}:${s}`;
+        remaining -= 1;
+      };
+      if (pairTimerHandle) clearInterval(pairTimerHandle);
+      updateTimer();
+      pairTimerHandle = setInterval(updateTimer, 1000);
+
+      const isLocal = data.bind_host === "127.0.0.1" || data.bind_host === "::1";
+      els.pairConnectionInfo.classList.remove("hidden");
+      if (isLocal) {
+        const quickCmd = `cloudflared tunnel --url http://127.0.0.1:${data.port}`;
+        els.pairConnectionInfo.innerHTML = "";
+        const label = document.createElement("span");
+        label.textContent = "Running locally (127.0.0.1). For instant phone access without an account, run:";
+        const codeEl = document.createElement("code");
+        codeEl.textContent = quickCmd;
+        els.pairConnectionInfo.appendChild(label);
+        els.pairConnectionInfo.appendChild(codeEl);
+      } else {
+        els.pairConnectionInfo.innerHTML = "";
+        const label = document.createElement("span");
+        label.textContent = `Tailscale tunnel active on http://${data.bind_host}:${data.port}`;
+        els.pairConnectionInfo.appendChild(label);
+      }
+    } catch (err) {
+      els.pairCodeValue.textContent = "Error";
+      els.pairCodeTimer.textContent = err.message;
+    }
+  }
+
+  els.pairPhoneBtn.addEventListener("click", () => {
+    els.pairModal.classList.remove("hidden");
+    refreshPairCode();
+  });
+
+  els.pairModalClose.addEventListener("click", closePairModal);
+  els.pairModal.addEventListener("click", (e) => {
+    if (e.target === els.pairModal) closePairModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !els.pairModal.classList.contains("hidden")) {
+      closePairModal();
+    }
+  });
+
+  els.pairRefreshBtn.addEventListener("click", refreshPairCode);
+
+  els.pairCopyCodeBtn.addEventListener("click", async () => {
+    if (!currentPairData) return;
+    try {
+      await copyText(currentPairData.formatted_code);
+      showToast("Pairing code copied", "success");
+    } catch {
+      showToast("Clipboard access unavailable", "error");
+    }
+  });
+
+  els.pairCopyLinkBtn.addEventListener("click", async () => {
+    if (!currentPairData) return;
+    const base = window.location.origin;
+    const link = `${base}/#pair=${currentPairData.code}`;
+    try {
+      await copyText(link);
+      showToast("1-tap login link copied", "success");
+    } catch {
+      showToast("Clipboard access unavailable", "error");
+    }
+  });
+
+  async function tryHashPairLogin() {
+    const hash = window.location.hash || "";
+    const match = hash.match(/pair=([0-9-\s]+)/i);
+    if (!match) return false;
+    const code = match[1].trim();
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+    try {
+      const resp = await fetch("/api/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: code }),
+      });
+      if (resp.ok) {
+        showApp();
+        showToast("Paired and connected", "success");
+        return true;
+      }
+      showAuth("Pairing link expired or already used. Enter a new code or token.");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function init() {
+    if (await tryHashPairLogin()) return;
     try {
       const resp = await fetch("/api/auth/me", { credentials: "same-origin" });
       const data = await resp.json();

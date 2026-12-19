@@ -208,3 +208,24 @@ def test_store_pruning_preserves_active_runs():
         assert active.output == "still running"
     finally:
         store.close()
+
+
+def test_pair_code_endpoint_and_easy_login_flow(client: TestClient):
+    # Unauthenticated cannot mint pairing codes
+    assert client.post("/api/auth/pair-code").status_code == 401
+
+    # Authenticated session can mint a 6-digit pairing code
+    resp = client.post("/api/auth/pair-code", headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["code"]) == 6
+    assert data["formatted_code"] == f"{data['code'][:3]}-{data['code'][3:]}"
+
+    # A separate browser/phone can log in with the formatted 6-digit code
+    login_resp = client.post("/api/auth/login", json={"token": data["formatted_code"]})
+    assert login_resp.status_code == 200
+    assert client.get("/api/auth/me").json()["authenticated"] is True
+
+    # Reusing the same single-use pairing code fails
+    reuse_resp = client.post("/api/auth/login", json={"token": data["code"]})
+    assert reuse_resp.status_code == 401

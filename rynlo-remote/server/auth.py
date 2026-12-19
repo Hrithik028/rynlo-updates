@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import secrets
 import time
 from collections import defaultdict, deque
 
@@ -112,11 +113,50 @@ class TokenAuthenticator:
         self._session_ttl = session_ttl_seconds
         self._secure_cookie = secure_cookie
         self.rate_limiter = AuthRateLimiter()
+        self._pairing_codes: dict[str, float] = {}
 
     def verify_token(self, candidate: str | None) -> bool:
         if not candidate:
             return False
         return hmac.compare_digest(candidate.strip(), self._access_token)
+
+    def _prune_pairing_codes(self, now: float) -> None:
+        expired = [code for code, exp in self._pairing_codes.items() if exp <= now]
+        for code in expired:
+            self._pairing_codes.pop(code, None)
+
+    def create_pairing_code(self, ttl_seconds: int = 300) -> tuple[str, int]:
+        """Create a short-lived, single-use 6-digit pairing code for easy login."""
+        now = time.monotonic()
+        self._prune_pairing_codes(now)
+        while len(self._pairing_codes) >= 5:
+            oldest = next(iter(self._pairing_codes))
+            self._pairing_codes.pop(oldest, None)
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        self._pairing_codes[code] = now + ttl_seconds
+        return code, ttl_seconds
+
+    def consume_pairing_code(self, candidate: str | None) -> bool:
+        """Verify and consume a single-use 6-digit pairing code."""
+        if not candidate:
+            return False
+        normalized = candidate.strip().replace("-", "").replace(" ", "")
+        if len(normalized) != 6 or not normalized.isdigit():
+            return False
+        now = time.monotonic()
+        self._prune_pairing_codes(now)
+        matched_code: str | None = None
+        for active_code in list(self._pairing_codes.keys()):
+            if hmac.compare_digest(normalized, active_code):
+                matched_code = active_code
+        if matched_code is not None:
+            self._pairing_codes.pop(matched_code, None)
+            return True
+        return False
+
+    def verify_login_credential(self, candidate: str | None) -> bool:
+        """Accept either the full access token or a single-use 6-digit pairing code."""
+        return self.verify_token(candidate) or self.consume_pairing_code(candidate)
 
     def _sign(self, payload: str) -> str:
         return hmac.new(

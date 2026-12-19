@@ -28,17 +28,17 @@
         </div>
       </div>
 
-      <p class="muted small">Enter the shared access token from your laptop's <span class="mono">.env</span> file to connect to the live LLM stream.</p>
+      <p class="muted small">Enter the <strong>6-digit pairing code</strong> printed on your laptop, or paste your full access token from <span class="mono">.env</span>.</p>
 
       <form id="login-form" class="stack">
         <label class="field">
-          <span>Access Token</span>
+          <span>Pairing Code or Access Token</span>
           <div class="input-with-action">
             <input
               id="token-input"
               type="password"
               autocomplete="current-password"
-              placeholder="Paste RYNLO_REMOTE_TOKEN"
+              placeholder="e.g. 482-917 or access token"
               required
             />
             <button id="toggle-token-btn" class="icon-btn" type="button" aria-label="Show or hide token" title="Show/hide token">
@@ -86,7 +86,10 @@
             </div>
           </div>
         </div>
-        <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Sign out</button>
+        <div class="topbar-actions">
+          <button id="pair-phone-btn" class="btn btn-secondary btn-sm" type="button">Pair Phone</button>
+          <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Sign out</button>
+        </div>
       </div>
     </header>
 
@@ -270,6 +273,27 @@
         </div>
       </aside>
     </main>
+  </div>
+
+  <!-- Pair Phone Modal -->
+  <div id="pair-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pair-modal-title">
+    <div class="modal-card stack">
+      <div class="card-header">
+        <h2 id="pair-modal-title">Pair Phone or Browser</h2>
+        <button id="pair-modal-close" class="btn btn-ghost btn-xs" type="button" aria-label="Close">Close</button>
+      </div>
+      <p class="muted small">Use this single-use 6-digit code on your phone instead of typing a long access token.</p>
+      <div class="pair-code-box">
+        <div id="pair-code-value" class="pair-code-digits mono">--- ---</div>
+        <span id="pair-code-timer" class="muted small">Generating...</span>
+      </div>
+      <div class="btn-row">
+        <button id="pair-copy-code-btn" class="btn btn-primary btn-sm" type="button">Copy Code</button>
+        <button id="pair-copy-link-btn" class="btn btn-secondary btn-sm" type="button">Copy 1-Tap Link</button>
+        <button id="pair-refresh-btn" class="btn btn-ghost btn-sm" type="button">New Code</button>
+      </div>
+      <div id="pair-connection-info" class="cmd-box hidden"></div>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>

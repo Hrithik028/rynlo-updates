@@ -100,13 +100,16 @@ def resolve_bind_host(bind_host: str, allow_insecure_public_bind: bool = False) 
     if host.lower() == "localhost":
         return "127.0.0.1"
 
+    if host.lower() == "auto":
+        ts_ip = detect_tailscale_ip()
+        return ts_ip or "127.0.0.1"
+
     if host.lower() == "tailscale":
         ts_ip = detect_tailscale_ip()
         if not ts_ip:
             raise ValueError(
                 "BIND_HOST=tailscale could not detect a Tailscale IPv4 address (100.64.0.0/10). "
-                "Start Tailscale (see scripts/setup-tailscale.ps1), or set BIND_HOST=127.0.0.1 "
-                "when using Cloudflare Tunnel."
+                "Start Tailscale (see scripts/setup-tailscale.ps1), or set BIND_HOST=auto / 127.0.0.1."
             )
         return ts_ip
 
@@ -120,7 +123,7 @@ def resolve_bind_host(bind_host: str, allow_insecure_public_bind: bool = False) 
         f"Refusing to bind to '{host}': Rynlo Remote only binds to the Tailscale tunnel "
         "interface (100.64.0.0/10) or loopback (127.0.0.1 / ::1) by default. "
         "Do NOT expose this service directly on the public internet. "
-        "Use BIND_HOST=tailscale or BIND_HOST=127.0.0.1 (with Cloudflare Tunnel), "
+        "Use BIND_HOST=auto, BIND_HOST=tailscale, or BIND_HOST=127.0.0.1 (with Cloudflare Tunnel), "
         "or explicitly set ALLOW_INSECURE_PUBLIC_BIND=true if you understand the risk."
     )
 
@@ -143,7 +146,7 @@ def default_rynlo_log_path() -> str:
 @dataclass(frozen=True)
 class Settings:
     access_token: str
-    bind_host: str = "tailscale"
+    bind_host: str = "auto"
     port: int = 8787
     allow_insecure_public_bind: bool = False
     adapter_mode: str = "log_tail"
@@ -192,7 +195,7 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
 
     settings = Settings(
         access_token=os.getenv("RYNLO_REMOTE_TOKEN", "").strip(),
-        bind_host=os.getenv("BIND_HOST", "tailscale").strip(),
+        bind_host=os.getenv("BIND_HOST", "auto").strip(),
         port=int(os.getenv("RYNLO_REMOTE_PORT", "8787")),
         allow_insecure_public_bind=_env_bool("ALLOW_INSECURE_PUBLIC_BIND", False),
         adapter_mode=os.getenv("RYNLO_ADAPTER", "log_tail").strip().lower(),

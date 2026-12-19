@@ -91,3 +91,25 @@ def test_rate_limiter_preserves_active_lockouts_at_capacity():
     assert limiter.is_blocked("attacker-1") is True
     assert limiter.is_blocked("other-2") is True
     assert limiter.is_blocked("other-3") is True
+
+
+def test_resolve_bind_host_auto_falls_back_to_loopback(monkeypatch):
+    monkeypatch.setattr("server.config.detect_tailscale_ip", lambda: None)
+    assert resolve_bind_host("auto") == "127.0.0.1"
+
+    monkeypatch.setattr("server.config.detect_tailscale_ip", lambda: "100.88.12.34")
+    assert resolve_bind_host("auto") == "100.88.12.34"
+
+
+def test_pairing_code_is_single_use_and_accepts_dash_formatting():
+    auth = TokenAuthenticator("secret-token-one-1234567890")
+    code, ttl = auth.create_pairing_code(ttl_seconds=60)
+    assert len(code) == 6 and code.isdigit()
+    assert ttl == 60
+
+    formatted = f"{code[:3]}-{code[3:]}"
+    assert auth.verify_login_credential(formatted) is True
+    # Single-use: second attempt with same code must fail
+    assert auth.verify_login_credential(code) is False
+    # Full access token still works
+    assert auth.verify_login_credential("secret-token-one-1234567890") is True
