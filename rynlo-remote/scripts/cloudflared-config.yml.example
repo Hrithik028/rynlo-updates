@@ -1,0 +1,11 @@
+# Example config for a persistent named Cloudflare Tunnel.
+# Copy to %USERPROFILE%\.cloudflared\config.yml and replace placeholders.
+# See docs/connectivity.md for full instructions.
+
+tunnel: YOUR-TUNNEL-UUID
+credentials-file: C:\Users\YOUR_USER\.cloudflared\YOUR-TUNNEL-UUID.json
+
+ingress:
+  - hostname: rynlo.yourdomain.com
+    service: http://127.0.0.1:8787
+  - service: http_status:404

@@ -1,0 +1,389 @@
+(() => {
+  const state = {
+    runs: new Map(),
+    selectedRunId: null,
+    filter: "all",
+    events: [],
+    ws: null,
+    reconnectDelay: 1000,
+    pingTimer: null,
+  };
+
+  const els = {
+    authView: document.getElementById("auth-view"),
+    appView: document.getElementById("app-view"),
+    loginForm: document.getElementById("login-form"),
+    tokenInput: document.getElementById("token-input"),
+    loginError: document.getElementById("login-error"),
+    logoutBtn: document.getElementById("logout-btn"),
+    wsPill: document.getElementById("ws-pill"),
+    adapterPill: document.getElementById("adapter-pill"),
+    activeCount: document.getElementById("active-count"),
+    startRunForm: document.getElementById("start-run-form"),
+    promptInput: document.getElementById("prompt-input"),
+    modelInput: document.getElementById("model-input"),
+    activeControls: document.getElementById("active-controls"),
+    activeRunLabel: document.getElementById("active-run-label"),
+    stopRunBtn: document.getElementById("stop-run-btn"),
+    cancelRunBtn: document.getElementById("cancel-run-btn"),
+    liveStatusPill: document.getElementById("live-status-pill"),
+    liveEmpty: document.getElementById("live-empty"),
+    liveDetail: document.getElementById("live-detail"),
+    liveRunId: document.getElementById("live-run-id"),
+    liveModel: document.getElementById("live-model"),
+    liveTokens: document.getElementById("live-tokens"),
+    liveDuration: document.getElementById("live-duration"),
+    livePromptWrap: document.getElementById("live-prompt-wrap"),
+    livePrompt: document.getElementById("live-prompt"),
+    liveErrorBox: document.getElementById("live-error-box"),
+    liveOutput: document.getElementById("live-output"),
+    historyList: document.getElementById("history-list"),
+    clearHistoryBtn: document.getElementById("clear-history-btn"),
+    eventLog: document.getElementById("event-log"),
+    eventCount: document.getElementById("event-count"),
+  };
+
+  function statusClass(status) {
+    return `pill pill-${status || "muted"}`;
+  }
+
+  function formatDuration(ms) {
+    if (ms === null || ms === undefined) return "—";
+    if (ms < 1000) return `${ms}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  function shortTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString();
+  }
+
+  function sortedRuns() {
+    return Array.from(state.runs.values()).sort((a, b) =>
+      (b.updated_at || "").localeCompare(a.updated_at || "")
+    );
+  }
+
+  function getActiveRuns() {
+    return sortedRuns().filter((r) => r.status === "running" || r.status === "queued");
+  }
+
+  function renderAll() {
+    const active = getActiveRuns();
+    els.activeCount.textContent = `${active.length} active`;
+    els.activeCount.className = active.length > 0 ? "pill pill-running" : "pill pill-muted";
+
+    if (active.length > 0) {
+      const top = active[0];
+      els.activeControls.classList.remove("hidden");
+      els.activeRunLabel.textContent = `Active: ${top.run_id}`;
+      els.stopRunBtn.dataset.runId = top.run_id;
+      els.cancelRunBtn.dataset.runId = top.run_id;
+    } else {
+      els.activeControls.classList.add("hidden");
+    }
+
+    if (!state.selectedRunId || !state.runs.has(state.selectedRunId)) {
+      const list = sortedRuns();
+      state.selectedRunId = list.length > 0 ? list[0].run_id : null;
+    }
+
+    renderLiveDetail();
+    renderHistory();
+  }
+
+  function renderLiveDetail() {
+    const run = state.selectedRunId ? state.runs.get(state.selectedRunId) : null;
+    if (!run) {
+      els.liveEmpty.classList.remove("hidden");
+      els.liveDetail.classList.add("hidden");
+      els.liveStatusPill.textContent = "Idle";
+      els.liveStatusPill.className = "pill pill-muted";
+      return;
+    }
+
+    els.liveEmpty.classList.add("hidden");
+    els.liveDetail.classList.remove("hidden");
+    els.liveStatusPill.textContent = run.status;
+    els.liveStatusPill.className = statusClass(run.status);
+
+    els.liveRunId.textContent = run.run_id;
+    els.liveModel.textContent = run.model || "default";
+    els.liveTokens.textContent = String(run.token_count || 0);
+    els.liveDuration.textContent = formatDuration(run.duration_ms);
+
+    if (run.prompt) {
+      els.livePromptWrap.classList.remove("hidden");
+      els.livePrompt.textContent = run.prompt;
+    } else {
+      els.livePromptWrap.classList.add("hidden");
+    }
+
+    if (run.error) {
+      els.liveErrorBox.classList.remove("hidden");
+      els.liveErrorBox.textContent = run.error;
+    } else {
+      els.liveErrorBox.classList.add("hidden");
+    }
+
+    els.liveOutput.textContent = run.output || "(no output yet)";
+    els.liveOutput.scrollTop = els.liveOutput.scrollHeight;
+  }
+
+  function renderHistory() {
+    const all = sortedRuns();
+    const filtered = all.filter((run) => {
+      if (state.filter === "all") return true;
+      if (state.filter === "running") return run.status === "running" || run.status === "queued";
+      return run.status === state.filter;
+    });
+
+    els.historyList.innerHTML = "";
+    if (filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No matching runs.";
+      els.historyList.appendChild(empty);
+      return;
+    }
+
+    for (const run of filtered) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `history-item${run.run_id === state.selectedRunId ? " selected" : ""}`;
+      btn.addEventListener("click", () => {
+        state.selectedRunId = run.run_id;
+        renderAll();
+      });
+
+      const top = document.createElement("div");
+      top.className = "history-top";
+
+      const idSpan = document.createElement("span");
+      idSpan.className = "mono small";
+      idSpan.textContent = run.run_id;
+
+      const badge = document.createElement("span");
+      badge.className = statusClass(run.status);
+      badge.textContent = run.status;
+
+      top.append(idSpan, badge);
+
+      const preview = document.createElement("div");
+      preview.className = "history-preview";
+      preview.textContent = run.prompt || run.output || run.error || "(no preview)";
+
+      const meta = document.createElement("div");
+      meta.className = "small muted";
+      meta.textContent = `${run.model || "default"} · ${run.token_count || 0} tok · ${shortTime(run.updated_at)}`;
+
+      btn.append(top, preview, meta);
+      els.historyList.appendChild(btn);
+    }
+  }
+
+  function appendEventLog(evt) {
+    state.events.unshift(evt);
+    if (state.events.length > 80) state.events.pop();
+    els.eventCount.textContent = String(state.events.length);
+
+    const li = document.createElement("li");
+    const extra = evt.token ? ` "${evt.token}"` : evt.error ? ` ${evt.error}` : "";
+    li.textContent = `[${shortTime(evt.timestamp)}] ${evt.event_type} (${evt.run_id})${extra}`;
+    els.eventLog.prepend(li);
+    while (els.eventLog.children.length > 80) {
+      els.eventLog.removeChild(els.eventLog.lastChild);
+    }
+  }
+
+  function setWsStatus(label, cssClass) {
+    els.wsPill.textContent = label;
+    els.wsPill.className = cssClass;
+  }
+
+  function connectWebSocket() {
+    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/events`);
+    state.ws = ws;
+
+    ws.addEventListener("open", () => {
+      state.reconnectDelay = 1000;
+      setWsStatus("Live", "pill pill-live");
+      clearInterval(state.pingTimer);
+      state.pingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+      }, 25000);
+    });
+
+    ws.addEventListener("message", (msg) => {
+      try {
+        const data = JSON.parse(msg.data);
+        if (data.type === "snapshot") {
+          state.runs.clear();
+          for (const r of data.runs || []) {
+            state.runs.set(r.run_id, r);
+          }
+          if (data.adapter) {
+            els.adapterPill.textContent = `${data.adapter.adapter}: ${data.adapter.status}`;
+          }
+          renderAll();
+        } else if (data.type === "event" && data.run) {
+          state.runs.set(data.run.run_id, data.run);
+          if (data.run.status === "running" || data.run.status === "queued") {
+            state.selectedRunId = data.run.run_id;
+          }
+          if (data.event) appendEventLog(data.event);
+          renderAll();
+        } else if (data.type === "history_cleared") {
+          for (const [id, run] of Array.from(state.runs.entries())) {
+            if (run.status !== "running" && run.status !== "queued") {
+              state.runs.delete(id);
+            }
+          }
+          renderAll();
+        }
+      } catch (err) {
+        console.error("Failed to parse WS message:", err);
+      }
+    });
+
+    ws.addEventListener("close", (ev) => {
+      clearInterval(state.pingTimer);
+      if (ev.code === 4401) {
+        showAuth();
+        return;
+      }
+      setWsStatus("Reconnecting...", "pill pill-stopped");
+      setTimeout(() => {
+        if (!els.appView.classList.contains("hidden")) {
+          connectWebSocket();
+        }
+      }, state.reconnectDelay);
+      state.reconnectDelay = Math.min(state.reconnectDelay * 2, 10000);
+    });
+  }
+
+  function showAuth() {
+    if (state.ws) {
+      state.ws.close();
+      state.ws = null;
+    }
+    els.appView.classList.add("hidden");
+    els.authView.classList.remove("hidden");
+    els.tokenInput.focus();
+  }
+
+  function showApp() {
+    els.authView.classList.add("hidden");
+    els.appView.classList.remove("hidden");
+    connectWebSocket();
+  }
+
+  async function apiFetch(url, options = {}) {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+    if (resp.status === 401) {
+      showAuth();
+      throw new Error("Unauthorized");
+    }
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => ({}));
+      throw new Error(body.detail || `Request failed (${resp.status})`);
+    }
+    return resp.json();
+  }
+
+  els.loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    els.loginError.classList.add("hidden");
+    const token = els.tokenInput.value.trim();
+    if (!token) return;
+    try {
+      const resp = await fetch("/api/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}));
+        throw new Error(body.detail || "Invalid access token");
+      }
+      els.tokenInput.value = "";
+      showApp();
+    } catch (err) {
+      els.loginError.textContent = err.message;
+      els.loginError.classList.remove("hidden");
+    }
+  });
+
+  els.logoutBtn.addEventListener("click", async () => {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    showAuth();
+  });
+
+  els.startRunForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const prompt = els.promptInput.value.trim();
+    const model = els.modelInput.value.trim() || null;
+    try {
+      const data = await apiFetch("/api/runs/start", {
+        method: "POST",
+        body: JSON.stringify({ prompt, model }),
+      });
+      state.selectedRunId = data.run_id;
+      els.promptInput.value = "";
+    } catch (err) {
+      alert(`Failed to start run: ${err.message}`);
+    }
+  });
+
+  els.stopRunBtn.addEventListener("click", async () => {
+    const runId = els.stopRunBtn.dataset.runId;
+    if (!runId) return;
+    await apiFetch(`/api/runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
+  });
+
+  els.cancelRunBtn.addEventListener("click", async () => {
+    const runId = els.cancelRunBtn.dataset.runId;
+    if (!runId) return;
+    await apiFetch(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+  });
+
+  els.clearHistoryBtn.addEventListener("click", async () => {
+    await apiFetch("/api/runs", { method: "DELETE" });
+  });
+
+  document.querySelectorAll(".chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      state.filter = chip.dataset.filter;
+      renderHistory();
+    });
+  });
+
+  async function init() {
+    try {
+      const resp = await fetch("/api/auth/me", { credentials: "same-origin" });
+      const data = await resp.json();
+      if (data.authenticated) {
+        showApp();
+      } else {
+        showAuth();
+      }
+    } catch {
+      showAuth();
+    }
+  }
+
+  init();
+})();

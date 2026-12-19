@@ -1,0 +1,71 @@
+"""Tests for tunnel-interface-only binding and shared-token authentication."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.auth import AuthRateLimiter, TokenAuthenticator
+from server.config import Settings, is_allowed_tunnel_ip, resolve_bind_host
+
+
+def test_allowed_tunnel_ips():
+    assert is_allowed_tunnel_ip("127.0.0.1") is True
+    assert is_allowed_tunnel_ip("::1") is True
+    assert is_allowed_tunnel_ip("100.64.0.1") is True
+    assert is_allowed_tunnel_ip("100.127.255.254") is True
+    assert is_allowed_tunnel_ip("fd7a:115c:a1e0::1") is True
+
+    assert is_allowed_tunnel_ip("0.0.0.0") is False
+    assert is_allowed_tunnel_ip("::") is False
+    assert is_allowed_tunnel_ip("192.168.1.50") is False
+    assert is_allowed_tunnel_ip("8.8.8.8") is False
+
+
+def test_resolve_bind_host_enforces_tunnel_only():
+    assert resolve_bind_host("127.0.0.1") == "127.0.0.1"
+    assert resolve_bind_host("localhost") == "127.0.0.1"
+    assert resolve_bind_host("100.88.12.34") == "100.88.12.34"
+
+    with pytest.raises(ValueError, match="Refusing to bind"):
+        resolve_bind_host("0.0.0.0")
+
+    with pytest.raises(ValueError, match="Refusing to bind"):
+        resolve_bind_host("192.168.1.10")
+
+    assert resolve_bind_host("0.0.0.0", allow_insecure_public_bind=True) == "0.0.0.0"
+
+
+def test_settings_rejects_weak_or_placeholder_tokens():
+    with pytest.raises(ValueError, match="RYNLO_REMOTE_TOKEN"):
+        Settings(access_token="CHANGE_ME").validate()
+
+    with pytest.raises(ValueError, match="at least 16 characters"):
+        Settings(access_token="short-token").validate()
+
+    Settings(access_token="a-valid-strong-secret-token-12345").validate()
+
+
+def test_token_authenticator_and_cookie_rotation():
+    auth1 = TokenAuthenticator("secret-token-one-1234567890")
+    assert auth1.verify_token("secret-token-one-1234567890") is True
+    assert auth1.verify_token("wrong-token") is False
+
+    cookie = auth1.create_session_cookie_value()
+    assert auth1.verify_session_cookie(cookie) is True
+    assert auth1.verify_session_cookie(cookie + "tampered") is False
+
+    # Rotating token invalidates previously issued cookies
+    auth2 = TokenAuthenticator("secret-token-two-0987654321")
+    assert auth2.verify_session_cookie(cookie) is False
+
+
+def test_rate_limiter_blocks_after_threshold():
+    limiter = AuthRateLimiter(max_failures=3, window_seconds=60)
+    assert limiter.is_blocked("100.64.0.5") is False
+    limiter.record_failure("100.64.0.5")
+    limiter.record_failure("100.64.0.5")
+    assert limiter.is_blocked("100.64.0.5") is False
+    limiter.record_failure("100.64.0.5")
+    assert limiter.is_blocked("100.64.0.5") is True
+    limiter.reset("100.64.0.5")
+    assert limiter.is_blocked("100.64.0.5") is False
