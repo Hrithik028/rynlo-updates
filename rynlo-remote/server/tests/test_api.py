@@ -66,12 +66,16 @@ def test_cf_connecting_ip_isolates_tunnel_clients():
     from server.auth import get_client_ip
 
     req_a = SimpleNamespace(
-        client=SimpleNamespace(host="172.18.0.2"),
+        client=SimpleNamespace(host="127.0.0.1"),
         headers={"cf-connecting-ip": "203.0.113.10"},
     )
     req_b = SimpleNamespace(
-        client=SimpleNamespace(host="172.18.0.2"),
+        client=SimpleNamespace(host="127.0.0.1"),
         headers={"cf-connecting-ip": "203.0.113.20"},
+    )
+    req_bridge = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.2"),
+        headers={"cf-connecting-ip": "203.0.113.99"},
     )
     req_ts = SimpleNamespace(
         client=SimpleNamespace(host="100.64.1.5"),
@@ -79,8 +83,17 @@ def test_cf_connecting_ip_isolates_tunnel_clients():
     )
     assert get_client_ip(req_a) == "203.0.113.10"
     assert get_client_ip(req_b) == "203.0.113.20"
-    # Direct Tailscale peers must NOT be allowed to spoof CF-Connecting-IP
+    # Non-loopback peers must NOT be allowed to spoof CF-Connecting-IP
+    assert get_client_ip(req_bridge) == "172.18.0.2"
     assert get_client_ip(req_ts) == "100.64.1.5"
+
+
+def test_valid_session_cookie_not_blocked_by_login_failures(client: TestClient):
+    assert client.post("/api/auth/login", json={"token": TEST_TOKEN}).status_code == 200
+    for _ in range(10):
+        client.get("/api/runs", headers={"Authorization": "Bearer bad-token"})
+    # Valid session cookie remains usable even while IP is rate-limited for new logins
+    assert client.get("/api/status").status_code == 200
 
 
 def test_websocket_closes_when_session_expires():

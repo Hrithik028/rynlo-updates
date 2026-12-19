@@ -15,14 +15,11 @@ SESSION_COOKIE_NAME = "rynlo_remote_session"
 _TRUSTED_TUNNEL_PROXY_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
 )
 
 
 def get_client_ip(conn: Request | WebSocket) -> str:
-    """Resolve the client IP, honoring CF-Connecting-IP only behind a local/Docker tunnel proxy."""
+    """Resolve the client IP, honoring CF-Connecting-IP only behind a loopback tunnel proxy."""
     peer = conn.client.host if conn.client else "unknown"
     try:
         peer_ip = ipaddress.ip_address(peer)
@@ -39,9 +36,15 @@ def get_client_ip(conn: Request | WebSocket) -> str:
 class AuthRateLimiter:
     """Simple per-IP sliding-window rate limiter for failed login attempts."""
 
-    def __init__(self, max_failures: int = 10, window_seconds: int = 300) -> None:
+    def __init__(
+        self,
+        max_failures: int = 10,
+        window_seconds: int = 300,
+        max_tracked_keys: int = 4096,
+    ) -> None:
         self.max_failures = max_failures
         self.window_seconds = window_seconds
+        self.max_tracked_keys = max_tracked_keys
         self._failures: dict[str, deque[float]] = defaultdict(deque)
 
     def _prune(self, key: str, now: float) -> deque[float]:
@@ -49,15 +52,25 @@ class AuthRateLimiter:
         cutoff = now - self.window_seconds
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
+        if not bucket:
+            self._failures.pop(key, None)
         return bucket
 
     def is_blocked(self, key: str) -> bool:
+        if key not in self._failures:
+            return False
         bucket = self._prune(key, time.monotonic())
         return len(bucket) >= self.max_failures
 
     def record_failure(self, key: str) -> None:
         now = time.monotonic()
-        bucket = self._prune(key, now)
+        if key not in self._failures and len(self._failures) >= self.max_tracked_keys:
+            oldest_key = next(iter(self._failures))
+            self._failures.pop(oldest_key, None)
+        bucket = self._failures[key]
+        cutoff = now - self.window_seconds
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
         bucket.append(now)
 
     def reset(self, key: str) -> None:
@@ -142,6 +155,9 @@ class TokenAuthenticator:
         return token.strip()
 
     def is_request_authenticated(self, request: Request) -> bool:
+        cookie = request.cookies.get(SESSION_COOKIE_NAME)
+        if cookie and self.verify_session_cookie(cookie):
+            return True
         client_ip = get_client_ip(request)
         if self.rate_limiter.is_blocked(client_ip):
             return False
@@ -152,12 +168,12 @@ class TokenAuthenticator:
                 return True
             self.rate_limiter.record_failure(client_ip)
             return False
-        cookie = request.cookies.get(SESSION_COOKIE_NAME)
-        if cookie and self.verify_session_cookie(cookie):
-            return True
         return False
 
     def require_request_auth(self, request: Request) -> None:
+        cookie = request.cookies.get(SESSION_COOKIE_NAME)
+        if cookie and self.verify_session_cookie(cookie):
+            return
         client_ip = get_client_ip(request)
         if self.rate_limiter.is_blocked(client_ip):
             raise HTTPException(
@@ -172,7 +188,11 @@ class TokenAuthenticator:
             )
 
     def authenticate_websocket(self, websocket: WebSocket) -> tuple[bool, int | None]:
-        """Authenticate a WebSocket via Bearer header or HttpOnly session cookie (never URL query)."""
+        """Authenticate a WebSocket via HttpOnly session cookie or Bearer header (never URL query)."""
+        cookie = websocket.cookies.get(SESSION_COOKIE_NAME)
+        expires_at = self.get_session_expiry(cookie)
+        if expires_at is not None:
+            return True, expires_at
         client_ip = get_client_ip(websocket)
         if self.rate_limiter.is_blocked(client_ip):
             return False, None
@@ -183,10 +203,6 @@ class TokenAuthenticator:
                 return True, None
             self.rate_limiter.record_failure(client_ip)
             return False, None
-        cookie = websocket.cookies.get(SESSION_COOKIE_NAME)
-        expires_at = self.get_session_expiry(cookie)
-        if expires_at is not None:
-            return True, expires_at
         return False, None
 
     def is_websocket_authenticated(self, websocket: WebSocket) -> bool:
