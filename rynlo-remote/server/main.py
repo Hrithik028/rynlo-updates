@@ -273,7 +273,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.demo:
         os.environ.setdefault("RYNLO_ADAPTER", "mock")
-        os.environ.setdefault("BIND_HOST", "auto")
+        os.environ.setdefault("BIND_HOST", "127.0.0.1")
+        os.environ.setdefault("RYNLO_REMOTE_DB_PATH", ":memory:")
         if not os.getenv("RYNLO_REMOTE_TOKEN"):
             os.environ["RYNLO_REMOTE_TOKEN"] = secrets.token_urlsafe(32)
 
@@ -297,7 +298,8 @@ def main(argv: list[str] | None = None) -> None:
     app = create_app(settings=settings, resolved_host=host)
     pair_code, pair_ttl = app.state.auth.create_pairing_code(ttl_seconds=600)
     formatted_code = f"{pair_code[:3]}-{pair_code[3:]}"
-    base_url = f"http://{host}:{settings.port}"
+    url_host = f"[{host}]" if ":" in host else host
+    base_url = f"http://{url_host}:{settings.port}"
     is_local_only = host in {"127.0.0.1", "::1"}
 
     print(

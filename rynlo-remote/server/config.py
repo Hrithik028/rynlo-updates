@@ -49,7 +49,7 @@ def is_allowed_tunnel_ip(host: str) -> bool:
     return False
 
 
-def detect_tailscale_ip() -> str | None:
+def detect_tailscale_ip(allow_hostname_fallback: bool = True) -> str | None:
     """Detect the local machine's Tailscale IPv4 address (100.64.0.0/10)."""
     candidates = []
     ts_bin = shutil.which("tailscale")
@@ -82,6 +82,9 @@ def detect_tailscale_ip() -> str | None:
         except OSError:
             continue
 
+    if not allow_hostname_fallback:
+        return None
+
     # Fallback: check local hostname addresses for a 100.64.0.0/10 interface
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
@@ -101,7 +104,7 @@ def resolve_bind_host(bind_host: str, allow_insecure_public_bind: bool = False) 
         return "127.0.0.1"
 
     if host.lower() == "auto":
-        ts_ip = detect_tailscale_ip()
+        ts_ip = detect_tailscale_ip(allow_hostname_fallback=False)
         return ts_ip or "127.0.0.1"
 
     if host.lower() == "tailscale":

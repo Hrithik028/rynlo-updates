@@ -611,13 +611,15 @@
       updateTimer();
       pairTimerHandle = setInterval(updateTimer, 1000);
 
-      const isLocal = data.bind_host === "127.0.0.1" || data.bind_host === "::1";
+      const isLocalOrigin = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(window.location.hostname);
+      const isLocalBind = data.bind_host === "127.0.0.1" || data.bind_host === "::1";
+      els.pairCopyLinkBtn.classList.toggle("hidden", isLocalOrigin && isLocalBind);
       els.pairConnectionInfo.classList.remove("hidden");
-      if (isLocal) {
+      if (isLocalBind) {
         const quickCmd = `cloudflared tunnel --url http://127.0.0.1:${data.port}`;
         els.pairConnectionInfo.innerHTML = "";
         const label = document.createElement("span");
-        label.textContent = "Running locally (127.0.0.1). For instant phone access without an account, run:";
+        label.textContent = "Running locally (127.0.0.1). Open your tunnel URL on your phone and enter the 6-digit code, or start a Quick Tunnel:";
         const codeEl = document.createElement("code");
         codeEl.textContent = quickCmd;
         els.pairConnectionInfo.appendChild(label);
@@ -663,7 +665,14 @@
 
   els.pairCopyLinkBtn.addEventListener("click", async () => {
     if (!currentPairData) return;
-    const base = window.location.origin;
+    const isLocalOrigin = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(window.location.hostname);
+    let base = window.location.origin;
+    if (isLocalOrigin && currentPairData.bind_host && !["127.0.0.1", "::1"].includes(currentPairData.bind_host)) {
+      const urlHost = currentPairData.bind_host.includes(":")
+        ? `[${currentPairData.bind_host}]`
+        : currentPairData.bind_host;
+      base = `http://${urlHost}:${currentPairData.port}`;
+    }
     const link = `${base}/#pair=${currentPairData.code}`;
     try {
       await copyText(link);

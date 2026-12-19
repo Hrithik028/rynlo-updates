@@ -94,11 +94,18 @@ def test_rate_limiter_preserves_active_lockouts_at_capacity():
 
 
 def test_resolve_bind_host_auto_falls_back_to_loopback(monkeypatch):
-    monkeypatch.setattr("server.config.detect_tailscale_ip", lambda: None)
+    monkeypatch.setattr("server.config.detect_tailscale_ip", lambda allow_hostname_fallback=True: None)
     assert resolve_bind_host("auto") == "127.0.0.1"
 
-    monkeypatch.setattr("server.config.detect_tailscale_ip", lambda: "100.88.12.34")
+    calls = []
+
+    def fake_detect(allow_hostname_fallback=True):
+        calls.append(allow_hostname_fallback)
+        return "100.88.12.34"
+
+    monkeypatch.setattr("server.config.detect_tailscale_ip", fake_detect)
     assert resolve_bind_host("auto") == "100.88.12.34"
+    assert calls == [False]
 
 
 def test_pairing_code_is_single_use_and_accepts_dash_formatting():
@@ -113,3 +120,13 @@ def test_pairing_code_is_single_use_and_accepts_dash_formatting():
     assert auth.verify_login_credential(code) is False
     # Full access token still works
     assert auth.verify_login_credential("secret-token-one-1234567890") is True
+
+
+def test_pairing_codes_invalidate_after_global_failed_guesses():
+    auth = TokenAuthenticator("secret-token-one-1234567890")
+    code, _ = auth.create_pairing_code(ttl_seconds=60)
+    wrong = "000000" if code != "000000" else "999999"
+    for _ in range(5):
+        assert auth.verify_login_credential(wrong) is False
+    # After 5 global failed guesses, active pairing codes are invalidated
+    assert auth.verify_login_credential(code) is False

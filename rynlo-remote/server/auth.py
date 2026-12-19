@@ -114,6 +114,8 @@ class TokenAuthenticator:
         self._secure_cookie = secure_cookie
         self.rate_limiter = AuthRateLimiter()
         self._pairing_codes: dict[str, float] = {}
+        self._pairing_failed_attempts: int = 0
+        self._max_global_pairing_failures: int = 5
 
     def verify_token(self, candidate: str | None) -> bool:
         if not candidate:
@@ -134,6 +136,7 @@ class TokenAuthenticator:
             self._pairing_codes.pop(oldest, None)
         code = f"{secrets.randbelow(1_000_000):06d}"
         self._pairing_codes[code] = now + ttl_seconds
+        self._pairing_failed_attempts = 0
         return code, ttl_seconds
 
     def consume_pairing_code(self, candidate: str | None) -> bool:
@@ -145,13 +148,19 @@ class TokenAuthenticator:
             return False
         now = time.monotonic()
         self._prune_pairing_codes(now)
+        if not self._pairing_codes:
+            return False
         matched_code: str | None = None
         for active_code in list(self._pairing_codes.keys()):
             if hmac.compare_digest(normalized, active_code):
                 matched_code = active_code
         if matched_code is not None:
             self._pairing_codes.pop(matched_code, None)
+            self._pairing_failed_attempts = 0
             return True
+        self._pairing_failed_attempts += 1
+        if self._pairing_failed_attempts >= self._max_global_pairing_failures:
+            self._pairing_codes.clear()
         return False
 
     def verify_login_credential(self, candidate: str | None) -> bool:
