@@ -83,8 +83,11 @@ def test_rate_limiter_preserves_active_lockouts_at_capacity():
     assert limiter.is_blocked("attacker-1") is True
 
     # Even if all tracked slots are locked out, new failures must not evict active lockouts
+    # and must still be throttled via the shared overflow bucket
     limiter.record_failure("other-2")
     assert limiter.is_blocked("other-2") is True
     limiter.record_failure("other-3")
+    limiter.record_failure("other-3")
     assert limiter.is_blocked("attacker-1") is True
     assert limiter.is_blocked("other-2") is True
+    assert limiter.is_blocked("other-3") is True

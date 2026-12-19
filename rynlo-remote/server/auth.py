@@ -36,6 +36,8 @@ def get_client_ip(conn: Request | WebSocket) -> str:
 class AuthRateLimiter:
     """Simple per-IP sliding-window rate limiter for failed login attempts."""
 
+    _OVERFLOW_KEY = "__overflow__"
+
     def __init__(
         self,
         max_failures: int = 10,
@@ -57,14 +59,20 @@ class AuthRateLimiter:
         return bucket
 
     def is_blocked(self, key: str) -> bool:
-        if key not in self._failures:
-            return False
-        bucket = self._prune(key, time.monotonic())
-        return len(bucket) >= self.max_failures
+        now = time.monotonic()
+        if key in self._failures:
+            return len(self._prune(key, now)) >= self.max_failures
+        if (
+            self._OVERFLOW_KEY in self._failures
+            and len(self._failures) >= self.max_tracked_keys
+        ):
+            return len(self._prune(self._OVERFLOW_KEY, now)) >= self.max_failures
+        return False
 
     def record_failure(self, key: str) -> None:
         now = time.monotonic()
         cutoff = now - self.window_seconds
+        target_key = key
         if key not in self._failures and len(self._failures) >= self.max_tracked_keys:
             for existing_key in list(self._failures.keys()):
                 self._prune(existing_key, now)
@@ -73,14 +81,16 @@ class AuthRateLimiter:
                     (
                         existing_key
                         for existing_key, existing_bucket in self._failures.items()
-                        if len(existing_bucket) < self.max_failures
+                        if existing_key != self._OVERFLOW_KEY
+                        and len(existing_bucket) < self.max_failures
                     ),
                     None,
                 )
                 if evict_key is None:
-                    return
-                self._failures.pop(evict_key, None)
-        bucket = self._failures[key]
+                    target_key = self._OVERFLOW_KEY
+                else:
+                    self._failures.pop(evict_key, None)
+        bucket = self._failures[target_key]
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
         bucket.append(now)
