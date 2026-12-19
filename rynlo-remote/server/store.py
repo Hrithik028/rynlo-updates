@@ -251,11 +251,13 @@ class RunStore:
         self._conn.execute(
             """
             DELETE FROM runs
-            WHERE run_id IN (
-                SELECT run_id FROM runs
-                ORDER BY updated_at DESC
-                LIMIT -1 OFFSET ?
-            )
+            WHERE status NOT IN ('queued', 'running')
+              AND run_id IN (
+                  SELECT run_id FROM runs
+                  WHERE status NOT IN ('queued', 'running')
+                  ORDER BY updated_at DESC
+                  LIMIT -1 OFFSET ?
+              )
             """,
             (self._max_history_runs,),
         )

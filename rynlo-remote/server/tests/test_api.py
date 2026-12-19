@@ -108,3 +108,33 @@ def test_bearer_auth_and_run_controls(client: TestClient):
 
     deleted = client.delete("/api/runs", headers=headers)
     assert deleted.status_code == 200
+
+
+def test_store_pruning_preserves_active_runs():
+    from server.models import EventType, LLMEvent
+    from server.store import RunStore
+
+    store = RunStore(":memory:", max_history_runs=10)
+    try:
+        store.record_event(
+            LLMEvent(
+                run_id="active_old",
+                event_type=EventType.TOKEN,
+                token="still running",
+                timestamp="2026-01-01T00:00:00+00:00",
+            )
+        )
+        for i in range(15):
+            store.record_event(
+                LLMEvent(
+                    run_id=f"done_{i}",
+                    event_type=EventType.COMPLETED,
+                    output=f"out {i}",
+                    timestamp=f"2026-01-02T00:00:{i:02d}+00:00",
+                )
+            )
+        active = store.get_run("active_old")
+        assert active is not None
+        assert active.output == "still running"
+    finally:
+        store.close()
