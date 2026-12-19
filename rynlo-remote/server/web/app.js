@@ -349,13 +349,21 @@
   els.stopRunBtn.addEventListener("click", async () => {
     const runId = els.stopRunBtn.dataset.runId;
     if (!runId) return;
-    await apiFetch(`/api/runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
+    try {
+      await apiFetch(`/api/runs/${encodeURIComponent(runId)}/stop`, { method: "POST" });
+    } catch (err) {
+      alert(`Failed to stop run: ${err.message}`);
+    }
   });
 
   els.cancelRunBtn.addEventListener("click", async () => {
     const runId = els.cancelRunBtn.dataset.runId;
     if (!runId) return;
-    await apiFetch(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+    try {
+      await apiFetch(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });
+    } catch (err) {
+      alert(`Failed to cancel run: ${err.message}`);
+    }
   });
 
   els.clearHistoryBtn.addEventListener("click", async () => {

@@ -28,6 +28,14 @@ logger = logging.getLogger("rynlo_remote.adapter")
 
 EventEmitter = Callable[[LLMEvent], Awaitable[Any]]
 
+
+class AdapterControlUnsupportedError(RuntimeError):
+    """Raised when the active adapter has no control hook configured for an action."""
+
+
+class AdapterControlError(RuntimeError):
+    """Raised when forwarding a run control action to Rynlo fails."""
+
 _JSON_EVENT_MAP: dict[str, EventType] = {
     "request_received": EventType.REQUEST_RECEIVED,
     "request": EventType.REQUEST_RECEIVED,
@@ -351,7 +359,25 @@ class LogTailAdapter(BaseRynloAdapter):
         model: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> str:
+        if not self.settings.rynlo_control_start_cmd:
+            raise AdapterControlUnsupportedError(
+                "Start Run is not configured for log_tail mode. Set RYNLO_CONTROL_START_CMD, "
+                "switch to RYNLO_ADAPTER=local_api, or use RYNLO_ADAPTER=mock to simulate runs."
+            )
+
         run_id = new_id("run")
+        env = os.environ.copy()
+        env["RYNLO_RUN_ID"] = run_id
+        env["RYNLO_PROMPT"] = prompt
+        if model:
+            env["RYNLO_MODEL"] = model
+        proc = await asyncio.create_subprocess_shell(
+            self.settings.rynlo_control_start_cmd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self._processes[run_id] = proc
         self._active_run_id = run_id
         await self.emit(
             LLMEvent(
@@ -363,33 +389,26 @@ class LogTailAdapter(BaseRynloAdapter):
                 source=self.name,
             )
         )
-
-        if self.settings.rynlo_control_start_cmd:
-            env = os.environ.copy()
-            env["RYNLO_RUN_ID"] = run_id
-            env["RYNLO_PROMPT"] = prompt
-            if model:
-                env["RYNLO_MODEL"] = model
-            proc = await asyncio.create_subprocess_shell(
-                self.settings.rynlo_control_start_cmd,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+        await self.emit(
+            LLMEvent(
+                run_id=run_id,
+                event_type=EventType.MODEL_RUNNING,
+                model=model,
+                source=self.name,
             )
-            self._processes[run_id] = proc
-            await self.emit(
-                LLMEvent(
-                    run_id=run_id,
-                    event_type=EventType.MODEL_RUNNING,
-                    model=model,
-                    source=self.name,
-                )
-            )
+        )
         return run_id
 
     async def _terminate_run(self, run_id: str, event_type: EventType) -> bool:
         proc = self._processes.pop(run_id, None)
-        if proc and proc.returncode is None:
+        has_live_proc = proc is not None and proc.returncode is None
+        if not has_live_proc and not self.settings.rynlo_control_stop_cmd:
+            raise AdapterControlUnsupportedError(
+                f"{event_type.value.capitalize()} is not configured for log_tail mode without "
+                "RYNLO_CONTROL_STOP_CMD or a managed run subprocess."
+            )
+
+        if has_live_proc and proc is not None:
             if event_type == EventType.CANCELLED:
                 proc.kill()
             else:
@@ -399,12 +418,17 @@ class LogTailAdapter(BaseRynloAdapter):
             env = os.environ.copy()
             env["RYNLO_RUN_ID"] = run_id
             env["RYNLO_STOP_REASON"] = event_type.value
-            await asyncio.create_subprocess_shell(
+            stop_proc = await asyncio.create_subprocess_shell(
                 self.settings.rynlo_control_stop_cmd,
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            rc = await stop_proc.wait()
+            if rc != 0:
+                raise AdapterControlError(
+                    f"RYNLO_CONTROL_STOP_CMD exited with code {rc} for run {run_id}."
+                )
 
         if self._active_run_id == run_id:
             self._active_run_id = None
@@ -514,25 +538,37 @@ class LocalApiAdapter(BaseRynloAdapter):
         model: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> str:
+        if self._client is None:
+            raise AdapterControlError("LocalApiAdapter is not started.")
+
         run_id = new_id("run")
-        if self._client:
-            try:
-                resp = await self._client.post(
-                    "/api/runs",
-                    json={
-                        "run_id": run_id,
-                        "prompt": prompt,
-                        "model": model,
-                        "metadata": metadata or {},
-                    },
-                    timeout=5.0,
-                )
-                if resp.is_success:
-                    body = resp.json()
-                    if isinstance(body, dict) and body.get("run_id"):
-                        run_id = str(body["run_id"])
-            except Exception as exc:
-                self._last_error = f"start_run forward failed: {exc}"
+        try:
+            resp = await self._client.post(
+                "/api/runs",
+                json={
+                    "run_id": run_id,
+                    "prompt": prompt,
+                    "model": model,
+                    "metadata": metadata or {},
+                },
+                timeout=5.0,
+            )
+        except Exception as exc:
+            self._last_error = f"start_run forward failed: {exc}"
+            raise AdapterControlError(f"Failed to reach local Rynlo API: {exc}") from exc
+
+        if not resp.is_success:
+            self._last_error = f"start_run rejected with HTTP {resp.status_code}"
+            raise AdapterControlError(
+                f"Local Rynlo API rejected start_run (HTTP {resp.status_code})."
+            )
+
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and body.get("run_id"):
+                run_id = str(body["run_id"])
+        except ValueError:
+            pass
 
         await self.emit(
             LLMEvent(
@@ -547,11 +583,21 @@ class LocalApiAdapter(BaseRynloAdapter):
         return run_id
 
     async def _forward_stop(self, run_id: str, action: str, event_type: EventType) -> bool:
-        if self._client:
-            try:
-                await self._client.post(f"/api/runs/{run_id}/{action}", timeout=5.0)
-            except Exception as exc:
-                self._last_error = f"{action}_run forward failed: {exc}"
+        if self._client is None:
+            raise AdapterControlError("LocalApiAdapter is not started.")
+
+        try:
+            resp = await self._client.post(f"/api/runs/{run_id}/{action}", timeout=5.0)
+        except Exception as exc:
+            self._last_error = f"{action}_run forward failed: {exc}"
+            raise AdapterControlError(f"Failed to reach local Rynlo API: {exc}") from exc
+
+        if not resp.is_success:
+            self._last_error = f"{action}_run rejected with HTTP {resp.status_code}"
+            raise AdapterControlError(
+                f"Local Rynlo API rejected {action}_run (HTTP {resp.status_code})."
+            )
+
         await self.emit(
             LLMEvent(run_id=run_id, event_type=event_type, source=self.name)
         )

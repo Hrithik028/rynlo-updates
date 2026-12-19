@@ -13,7 +13,12 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, W
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .adapters import BaseRynloAdapter, create_adapter
+from .adapters import (
+    AdapterControlError,
+    AdapterControlUnsupportedError,
+    BaseRynloAdapter,
+    create_adapter,
+)
 from .auth import TokenAuthenticator
 from .config import Settings, load_settings, resolve_bind_host
 from .hub import EventHub
@@ -143,21 +148,36 @@ def create_app(
 
     @app.post("/api/runs/start", dependencies=[Depends(require_auth)])
     async def start_run(payload: StartRunRequest) -> dict[str, Any]:
-        run_id = await adapter.start_run(
-            prompt=payload.prompt,
-            model=payload.model,
-            metadata=payload.metadata,
-        )
+        try:
+            run_id = await adapter.start_run(
+                prompt=payload.prompt,
+                model=payload.model,
+                metadata=payload.metadata,
+            )
+        except AdapterControlUnsupportedError as exc:
+            raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
+        except AdapterControlError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
         return {"run_id": run_id, "status": "started"}
 
     @app.post("/api/runs/{run_id}/stop", dependencies=[Depends(require_auth)])
     async def stop_run(run_id: str) -> dict[str, Any]:
-        ok = await adapter.stop_run(run_id)
+        try:
+            ok = await adapter.stop_run(run_id)
+        except AdapterControlUnsupportedError as exc:
+            raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
+        except AdapterControlError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
         return {"run_id": run_id, "stopped": ok}
 
     @app.post("/api/runs/{run_id}/cancel", dependencies=[Depends(require_auth)])
     async def cancel_run(run_id: str) -> dict[str, Any]:
-        ok = await adapter.cancel_run(run_id)
+        try:
+            ok = await adapter.cancel_run(run_id)
+        except AdapterControlUnsupportedError as exc:
+            raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
+        except AdapterControlError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
         return {"run_id": run_id, "cancelled": ok}
 
     @app.post("/api/events", dependencies=[Depends(require_auth)])

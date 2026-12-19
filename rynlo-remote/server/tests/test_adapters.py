@@ -7,7 +7,14 @@ import json
 
 import pytest
 
-from server.adapters import LogTailAdapter, MockAdapter, parse_log_line
+from server.adapters import (
+    AdapterControlError,
+    AdapterControlUnsupportedError,
+    LocalApiAdapter,
+    LogTailAdapter,
+    MockAdapter,
+    parse_log_line,
+)
 from server.config import Settings
 from server.models import EventType, LLMEvent
 
@@ -167,3 +174,58 @@ async def test_mock_adapter_stream_and_cancel():
         assert EventType.CANCELLED in types
     finally:
         await adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_log_tail_adapter_rejects_unconfigured_controls(tmp_path):
+    captured: list[LLMEvent] = []
+
+    async def emit(event: LLMEvent):
+        captured.append(event)
+
+    settings = Settings(
+        access_token="test-token-1234567890",
+        bind_host="127.0.0.1",
+        adapter_mode="log_tail",
+        rynlo_log_path=str(tmp_path / "rynlo.log"),
+        db_path=":memory:",
+    )
+    adapter = LogTailAdapter(settings, emit)
+    with pytest.raises(AdapterControlUnsupportedError):
+        await adapter.start_run(prompt="hi")
+    with pytest.raises(AdapterControlUnsupportedError):
+        await adapter.stop_run("r1")
+    with pytest.raises(AdapterControlUnsupportedError):
+        await adapter.cancel_run("r1")
+    assert captured == []
+
+
+@pytest.mark.asyncio
+async def test_local_api_adapter_raises_on_failed_control():
+    import httpx
+
+    captured: list[LLMEvent] = []
+
+    async def emit(event: LLMEvent):
+        captured.append(event)
+
+    settings = Settings(
+        access_token="test-token-1234567890",
+        bind_host="127.0.0.1",
+        adapter_mode="local_api",
+        rynlo_local_api_url="http://127.0.0.1:11435",
+        db_path=":memory:",
+    )
+    adapter = LocalApiAdapter(settings, emit)
+    transport = httpx.MockTransport(lambda req: httpx.Response(503, text="unavailable"))
+    adapter._client = httpx.AsyncClient(base_url="http://127.0.0.1:11435", transport=transport)
+    try:
+        with pytest.raises(AdapterControlError):
+            await adapter.start_run(prompt="hi")
+        with pytest.raises(AdapterControlError):
+            await adapter.stop_run("r1")
+        with pytest.raises(AdapterControlError):
+            await adapter.cancel_run("r1")
+        assert captured == []
+    finally:
+        await adapter._client.aclose()

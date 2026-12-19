@@ -1,6 +1,8 @@
 """Pluggable adapters for capturing Rynlo LLM activity."""
 
 from .rynlo import (
+    AdapterControlError,
+    AdapterControlUnsupportedError,
     BaseRynloAdapter,
     LocalApiAdapter,
     LogTailAdapter,
@@ -10,6 +12,8 @@ from .rynlo import (
 )
 
 __all__ = [
+    "AdapterControlError",
+    "AdapterControlUnsupportedError",
     "BaseRynloAdapter",
     "LocalApiAdapter",
     "LogTailAdapter",
