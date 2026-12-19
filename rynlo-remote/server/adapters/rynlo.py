@@ -239,7 +239,9 @@ class LogTailAdapter(BaseRynloAdapter):
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._current_file: Path | None = None
+        self._initialized: bool = False
         self._offset: int = 0
+        self._partial_bytes: bytes = b""
         self._active_run_id: str | None = None
         self._lines_read: int = 0
         self._events_emitted: int = 0
@@ -286,39 +288,55 @@ class LogTailAdapter(BaseRynloAdapter):
                 log_file = self._resolve_log_file()
                 if log_file is None or not log_file.exists():
                     self._current_file = None
+                    self._initialized = True
+                    self._partial_bytes = b""
                     await asyncio.sleep(self.settings.poll_interval_seconds)
                     continue
 
                 if self._current_file != log_file:
                     self._current_file = log_file
-                    # Start at EOF for pre-existing logs so we stream live activity
-                    self._offset = log_file.stat().st_size
+                    self._partial_bytes = b""
+                    if not self._initialized:
+                        # Start at EOF for pre-existing logs on initial boot
+                        self._offset = log_file.stat().st_size
+                        self._initialized = True
+                    else:
+                        # Read newly created or rotated log files from byte 0
+                        self._offset = 0
 
                 size = log_file.stat().st_size
                 if size < self._offset:
-                    # Log was rotated or truncated
+                    # Log was truncated in place
                     self._offset = 0
+                    self._partial_bytes = b""
 
                 if size > self._offset:
-                    with log_file.open("r", encoding="utf-8", errors="replace") as fh:
+                    with log_file.open("rb") as fh:
                         fh.seek(self._offset)
-                        new_data = fh.read()
+                        chunk = fh.read()
                         self._offset = fh.tell()
 
-                    for line in new_data.splitlines():
-                        self._lines_read += 1
-                        event = parse_log_line(line, active_run_id=self._active_run_id)
-                        if event is not None:
-                            self._active_run_id = event.run_id
-                            if event.event_type in {
-                                EventType.COMPLETED,
-                                EventType.STOPPED,
-                                EventType.CANCELLED,
-                                EventType.ERROR,
-                            }:
-                                self._active_run_id = None
-                            self._events_emitted += 1
-                            await self.emit(event)
+                    buf = self._partial_bytes + chunk
+                    last_nl = buf.rfind(b"\n")
+                    if last_nl == -1:
+                        self._partial_bytes = buf
+                    else:
+                        complete = buf[:last_nl].decode("utf-8", errors="replace")
+                        self._partial_bytes = buf[last_nl + 1 :]
+                        for line in complete.splitlines():
+                            self._lines_read += 1
+                            event = parse_log_line(line, active_run_id=self._active_run_id)
+                            if event is not None:
+                                self._active_run_id = event.run_id
+                                if event.event_type in {
+                                    EventType.COMPLETED,
+                                    EventType.STOPPED,
+                                    EventType.CANCELLED,
+                                    EventType.ERROR,
+                                }:
+                                    self._active_run_id = None
+                                self._events_emitted += 1
+                                await self.emit(event)
 
             except asyncio.CancelledError:
                 raise

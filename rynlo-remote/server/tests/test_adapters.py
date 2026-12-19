@@ -86,6 +86,57 @@ async def test_log_tail_adapter_streams_appended_lines(tmp_path):
             EventType.COMPLETED,
         ]
         assert adapter.health()["status"] == "watching"
+
+        # Partial line split across two writes should not be dropped
+        full_line = json.dumps({"run_id": "r2", "event_type": "token", "token": "split"}) + "\n"
+        mid = len(full_line) // 2
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(full_line[:mid])
+        await asyncio.sleep(0.12)
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(full_line[mid:])
+        for _ in range(20):
+            if any(e.run_id == "r2" for e in captured):
+                break
+            await asyncio.sleep(0.05)
+        assert any(e.run_id == "r2" and e.token == "split" for e in captured)
+    finally:
+        await adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_log_tail_adapter_reads_rotated_file_from_start(tmp_path):
+    first = tmp_path / "rynlo-1.log"
+    first.write_text("", encoding="utf-8")
+
+    captured: list[LLMEvent] = []
+
+    async def emit(event: LLMEvent):
+        captured.append(event)
+
+    settings = Settings(
+        access_token="test-token-1234567890",
+        bind_host="127.0.0.1",
+        adapter_mode="log_tail",
+        rynlo_log_path=str(tmp_path),
+        db_path=":memory:",
+        poll_interval_seconds=0.05,
+    )
+    adapter = LogTailAdapter(settings, emit)
+    await adapter.start()
+    try:
+        await asyncio.sleep(0.1)
+        # Simulate rotation to a newer file that already has a line written
+        second = tmp_path / "rynlo-2.log"
+        second.write_text(
+            json.dumps({"run_id": "rot1", "event_type": "token", "token": "rotated"}) + "\n",
+            encoding="utf-8",
+        )
+        for _ in range(20):
+            if any(e.run_id == "rot1" for e in captured):
+                break
+            await asyncio.sleep(0.05)
+        assert any(e.run_id == "rot1" and e.token == "rotated" for e in captured)
     finally:
         await adapter.stop()
 
