@@ -3,80 +3,164 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0f17" />
+  <meta name="theme-color" content="#070a10" />
   <title>Rynlo Remote</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <!-- Toast Container -->
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+
   <!-- Auth Gate -->
   <main id="auth-view" class="auth-shell hidden">
     <section class="auth-card">
-      <div class="brand-row">
-        <span class="brand-dot"></span>
-        <h1>Rynlo Remote</h1>
+      <div class="auth-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Rynlo Remote</h1>
+          <p class="auth-subtitle">Private laptop telemetry &amp; control</p>
+        </div>
       </div>
-      <p class="muted">Enter the shared access token from your home laptop to view and control live Rynlo LLM runs.</p>
+
+      <p class="muted small">Enter the shared access token from your laptop's <span class="mono">.env</span> file to connect to the live LLM stream.</p>
+
       <form id="login-form" class="stack">
         <label class="field">
           <span>Access Token</span>
-          <input
-            id="token-input"
-            type="password"
-            autocomplete="current-password"
-            placeholder="Paste RYNLO_REMOTE_TOKEN"
-            required
-          />
+          <div class="input-with-action">
+            <input
+              id="token-input"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Paste RYNLO_REMOTE_TOKEN"
+              required
+            />
+            <button id="toggle-token-btn" class="icon-btn" type="button" aria-label="Show or hide token" title="Show/hide token">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
         </label>
-        <p id="login-error" class="error-text hidden"></p>
-        <button type="submit" class="btn btn-primary btn-block">Connect</button>
+        <p id="login-error" class="error-banner hidden" role="alert"></p>
+        <button id="login-submit-btn" type="submit" class="btn btn-primary btn-block">Connect to Laptop</button>
       </form>
-      <p class="hint">Served privately over Tailscale or Cloudflare Tunnel. Sessions use HttpOnly cookies.</p>
+
+      <div class="auth-footer">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+        </svg>
+        <span>Tunnel-bound &middot; HttpOnly signed sessions</span>
+      </div>
     </section>
   </main>
 
   <!-- Main Dashboard -->
   <div id="app-view" class="app-shell hidden">
     <header class="topbar">
-      <div class="topbar-left">
-        <span class="brand-dot"></span>
-        <div>
-          <h1 class="topbar-title">Rynlo Remote</h1>
-          <div class="topbar-meta">
-            <span id="ws-pill" class="pill pill-muted">Connecting...</span>
-            <span id="adapter-pill" class="pill pill-outline">adapter: —</span>
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <div class="brand-mark brand-mark-sm" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+              <path d="M2 17l10 5 10-5"/>
+              <path d="M2 12l10 5 10-5"/>
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <h1 class="topbar-title">Rynlo Remote</h1>
+            <div class="topbar-meta">
+              <span id="ws-pill" class="pill pill-muted">
+                <span class="status-dot"></span>
+                <span id="ws-pill-text">Connecting...</span>
+              </span>
+              <span id="adapter-pill" class="pill pill-outline">adapter: —</span>
+            </div>
           </div>
         </div>
+        <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Sign out</button>
       </div>
-      <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Sign out</button>
     </header>
 
+    <!-- Mobile Section Tabs (<860px) -->
+    <nav class="mobile-tabs" aria-label="Dashboard sections">
+      <button class="mobile-tab active" data-tab="live" type="button">Live</button>
+      <button class="mobile-tab" data-tab="history" type="button">
+        History <span id="tab-history-count" class="tab-badge">0</span>
+      </button>
+      <button class="mobile-tab" data-tab="events" type="button">
+        Events <span id="tab-events-count" class="tab-badge">0</span>
+      </button>
+    </nav>
+
+    <!-- KPI Telemetry Strip -->
+    <section class="kpi-strip" aria-label="Live metrics">
+      <div class="kpi-card">
+        <span class="kpi-label">Active Runs</span>
+        <strong id="kpi-active" class="kpi-value tabular">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Recorded Runs</span>
+        <strong id="kpi-total" class="kpi-value tabular">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Tokens (Selected)</span>
+        <strong id="kpi-tokens" class="kpi-value tabular">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Throughput</span>
+        <strong id="kpi-tps" class="kpi-value tabular">—</strong>
+      </div>
+    </section>
+
     <main class="grid-layout">
-      <!-- Control Panel + Live Operation -->
+      <!-- Left / Primary Column -->
       <section class="column-main">
-        <div class="card">
+        <!-- Control Panel -->
+        <div class="card panel-live" data-mobile-panel="live">
           <div class="card-header">
             <h2>Control Panel</h2>
             <span id="active-count" class="pill pill-muted">0 active</span>
           </div>
+
+          <div class="quick-prompts" aria-label="Quick prompts">
+            <button type="button" class="quick-chip" data-prompt="Verify live Rynlo Remote streaming connection.">Verify stream</button>
+            <button type="button" class="quick-chip" data-prompt="Summarize current Rynlo laptop status and active model.">Status summary</button>
+            <button type="button" class="quick-chip" data-prompt="Run a short diagnostic generation test.">Diagnostic run</button>
+          </div>
+
           <form id="start-run-form" class="stack">
             <label class="field">
               <span>Prompt</span>
               <textarea
                 id="prompt-input"
                 rows="2"
-                placeholder="Enter prompt for a new run (optional in mock/hook mode)..."
+                placeholder="Enter a prompt (Ctrl+Enter to start)..."
               ></textarea>
             </label>
-            <div class="row-gap">
+            <div class="row-gap row-wrap">
               <label class="field flex-1">
                 <span>Model (optional)</span>
                 <input id="model-input" type="text" placeholder="e.g. rynlo-local-8b" />
               </label>
-              <button type="submit" class="btn btn-primary align-end">Start Run</button>
+              <button id="start-run-btn" type="submit" class="btn btn-primary align-end">Start Run</button>
             </div>
           </form>
+
           <div id="active-controls" class="control-bar hidden">
-            <span id="active-run-label" class="mono muted small"></span>
+            <div class="active-run-info">
+              <span class="pulse-dot"></span>
+              <span id="active-run-label" class="mono small"></span>
+              <span id="active-elapsed" class="mono small muted tabular">0.0s</span>
+            </div>
             <div class="row-gap">
               <button id="stop-run-btn" class="btn btn-warn btn-sm" type="button">Stop</button>
               <button id="cancel-run-btn" class="btn btn-danger btn-sm" type="button">Cancel</button>
@@ -84,67 +168,102 @@
           </div>
         </div>
 
-        <div class="card">
+        <!-- Live Operation Viewer -->
+        <div class="card panel-live" data-mobile-panel="live">
           <div class="card-header">
-            <h2>Live Operation</h2>
-            <span id="live-status-pill" class="pill pill-muted">Idle</span>
+            <div class="row-gap">
+              <h2>Live Operation</h2>
+              <span id="live-status-pill" class="pill pill-muted">Idle</span>
+            </div>
+            <div class="row-gap">
+              <button id="copy-output-btn" class="btn btn-ghost btn-xs hidden" type="button">Copy</button>
+            </div>
           </div>
+
           <div id="live-empty" class="empty-state">
-            Waiting for Rynlo LLM activity. Start a run above or trigger one in Rynlo on your laptop.
+            <div class="empty-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+              </svg>
+            </div>
+            <p>Waiting for Rynlo LLM activity</p>
+            <span class="muted small">Tap <strong>Start Run</strong> above or trigger a generation in Rynlo on your laptop.</span>
           </div>
+
           <div id="live-detail" class="stack hidden">
             <div class="meta-grid">
               <div>
                 <span class="meta-label">Run ID</span>
-                <div id="live-run-id" class="mono small">—</div>
+                <div id="live-run-id" class="mono small truncate">—</div>
               </div>
               <div>
                 <span class="meta-label">Model</span>
-                <div id="live-model" class="small">—</div>
+                <div id="live-model" class="small truncate">—</div>
               </div>
               <div>
                 <span class="meta-label">Tokens</span>
-                <div id="live-tokens" class="mono small">0</div>
+                <div id="live-tokens" class="mono small tabular">0</div>
               </div>
               <div>
                 <span class="meta-label">Duration</span>
-                <div id="live-duration" class="mono small">—</div>
+                <div id="live-duration" class="mono small tabular">—</div>
               </div>
             </div>
+
             <div id="live-prompt-wrap" class="prompt-box hidden">
               <span class="meta-label">Prompt</span>
               <p id="live-prompt"></p>
             </div>
-            <div id="live-error-box" class="error-banner hidden"></div>
+
+            <div id="live-error-box" class="error-banner hidden" role="alert"></div>
+
             <div>
-              <span class="meta-label">Output Stream</span>
+              <div class="output-header">
+                <span class="meta-label">Output Stream</span>
+                <span id="live-stream-indicator" class="stream-badge hidden">Streaming</span>
+              </div>
               <pre id="live-output" class="output-box"></pre>
             </div>
           </div>
         </div>
 
-        <details class="card">
-          <summary class="card-header clickable">
+        <!-- Event Stream -->
+        <div class="card panel-events" data-mobile-panel="events">
+          <div class="card-header">
             <h2>Event Stream</h2>
-            <span id="event-count" class="pill pill-outline">0</span>
-          </summary>
-          <ul id="event-log" class="event-list"></ul>
-        </details>
+            <span id="event-count" class="pill pill-outline tabular">0 events</span>
+          </div>
+          <ul id="event-log" class="event-list">
+            <li class="event-empty">No events received yet.</li>
+          </ul>
+        </div>
       </section>
 
-      <!-- History Sidebar / Bottom Panel -->
+      <!-- Right / History Column -->
       <aside class="column-side">
-        <div class="card">
+        <div class="card panel-history" data-mobile-panel="history">
           <div class="card-header">
             <h2>History</h2>
-            <button id="clear-history-btn" class="btn btn-ghost btn-sm" type="button">Clear</button>
+            <button id="clear-history-btn" class="btn btn-ghost btn-xs" type="button">Clear completed</button>
           </div>
-          <div class="filter-row" role="tablist">
+
+          <div class="search-wrap">
+            <input
+              id="history-search"
+              type="search"
+              placeholder="Search runs by prompt, model, or ID..."
+              aria-label="Search run history"
+            />
+          </div>
+
+          <div class="filter-row" role="tablist" aria-label="Filter runs by status">
             <button class="chip active" data-filter="all" type="button">All</button>
             <button class="chip" data-filter="running" type="button">Running</button>
             <button class="chip" data-filter="completed" type="button">Completed</button>
+            <button class="chip" data-filter="stopped" type="button">Stopped</button>
             <button class="chip" data-filter="error" type="button">Errors</button>
           </div>
+
           <div id="history-list" class="history-list">
             <div class="empty-state">No runs recorded yet.</div>
           </div>
