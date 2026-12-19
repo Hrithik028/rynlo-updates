@@ -462,6 +462,7 @@
   els.promptInput.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
+      if (e.repeat || els.startRunBtn.disabled) return;
       els.startRunForm.requestSubmit();
     }
   });
@@ -508,11 +509,28 @@
     }
   });
 
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (!ok) throw new Error("copy failed");
+  }
+
   els.copyOutputBtn.addEventListener("click", async () => {
     const run = state.selectedRunId ? state.runs.get(state.selectedRunId) : null;
     if (!run || !run.output) return;
     try {
-      await navigator.clipboard.writeText(run.output);
+      await copyText(run.output);
       showToast("Output copied to clipboard", "success");
     } catch {
       showToast("Clipboard access unavailable", "error");
@@ -522,7 +540,7 @@
   els.clearHistoryBtn.addEventListener("click", async () => {
     try {
       const res = await apiFetch("/api/runs", { method: "DELETE" });
-      showToast(`Cleared ${res.deleted || 0} completed run(s)`, "info");
+      showToast(`Cleared ${res.deleted || 0} finished run(s)`, "info");
     } catch (err) {
       showToast(`Clear failed: ${err.message}`, "error");
     }

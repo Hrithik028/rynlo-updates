@@ -69,3 +69,22 @@ def test_rate_limiter_blocks_after_threshold():
     assert limiter.is_blocked("100.64.0.5") is True
     limiter.reset("100.64.0.5")
     assert limiter.is_blocked("100.64.0.5") is False
+
+
+def test_rate_limiter_preserves_active_lockouts_at_capacity():
+    limiter = AuthRateLimiter(max_failures=2, window_seconds=60, max_tracked_keys=2)
+    limiter.record_failure("attacker-1")
+    limiter.record_failure("attacker-1")
+    assert limiter.is_blocked("attacker-1") is True
+
+    # Second key is not locked out yet; third key should evict the non-locked key, not attacker-1
+    limiter.record_failure("other-1")
+    limiter.record_failure("other-2")
+    assert limiter.is_blocked("attacker-1") is True
+
+    # Even if all tracked slots are locked out, new failures must not evict active lockouts
+    limiter.record_failure("other-2")
+    assert limiter.is_blocked("other-2") is True
+    limiter.record_failure("other-3")
+    assert limiter.is_blocked("attacker-1") is True
+    assert limiter.is_blocked("other-2") is True

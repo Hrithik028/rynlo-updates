@@ -64,11 +64,23 @@ class AuthRateLimiter:
 
     def record_failure(self, key: str) -> None:
         now = time.monotonic()
-        if key not in self._failures and len(self._failures) >= self.max_tracked_keys:
-            oldest_key = next(iter(self._failures))
-            self._failures.pop(oldest_key, None)
-        bucket = self._failures[key]
         cutoff = now - self.window_seconds
+        if key not in self._failures and len(self._failures) >= self.max_tracked_keys:
+            for existing_key in list(self._failures.keys()):
+                self._prune(existing_key, now)
+            if len(self._failures) >= self.max_tracked_keys:
+                evict_key = next(
+                    (
+                        existing_key
+                        for existing_key, existing_bucket in self._failures.items()
+                        if len(existing_bucket) < self.max_failures
+                    ),
+                    None,
+                )
+                if evict_key is None:
+                    return
+                self._failures.pop(evict_key, None)
+        bucket = self._failures[key]
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
         bucket.append(now)
